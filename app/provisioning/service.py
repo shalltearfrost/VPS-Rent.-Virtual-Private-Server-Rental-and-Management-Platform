@@ -314,7 +314,9 @@ def prepare_job(engine: Engine, job_id: int) -> None:
             try:
                 host.run(remote.upload_script(content), 120)
                 host.run(
-                    remote.prepare_script(system, key, facts.ssh_port),
+                    remote.prepare_script(
+                        system, key, facts.ssh_port, facts.arch
+                    ),
                     PREPARE_TIMEOUT,
                 )
             except SSHError as error:

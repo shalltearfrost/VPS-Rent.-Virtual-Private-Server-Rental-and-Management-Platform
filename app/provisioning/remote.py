@@ -126,10 +126,19 @@ def upload_script(content: bytes) -> str:
     )
 
 
-def prepare_script(system: str, public_key: str, port: int) -> str:
+def prepare_script(
+    system: str, public_key: str, port: int, arch: str = "x86_64"
+) -> str:
     """Arm the installer; nothing is erased until the reboot."""
+    name, version = SYSTEMS[system][0]
+    # The minimal Ubuntu image is about half the size. ARM has it from 24.04.
+    minimal = name == "ubuntu" and (
+        arch == "x86_64" or int(version.split(".")[0]) >= 24
+    )
     arguments = [
-        *SYSTEMS[system][0],
+        name,
+        version,
+        *(["--minimal"] if minimal else []),
         "--username",
         "root",
         "--ssh-key",

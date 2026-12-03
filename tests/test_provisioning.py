@@ -585,3 +585,19 @@ def test_system_change_without_ssh(
 def test_fingerprint_matches_paramiko():
     key = paramiko.ECDSAKey.generate()
     assert ssh.fingerprint(ssh.public_line(key)) == key.fingerprint
+
+
+@pytest.mark.parametrize(
+    ("system", "arch", "minimal"),
+    [
+        ("ubuntu-26.04", "x86_64", True),
+        ("ubuntu-20.04", "x86_64", True),
+        ("ubuntu-24.04", "aarch64", True),
+        ("ubuntu-22.04", "aarch64", False),
+        ("debian-13", "x86_64", False),
+        ("alpine-3.24", "aarch64", False),
+    ],
+)
+def test_ubuntu_uses_the_minimal_image(system, arch, minimal):
+    script = remote.prepare_script(system, "ssh-ed25519 AAAA", 22, arch)
+    assert ("--minimal" in script) is minimal
