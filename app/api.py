@@ -26,8 +26,12 @@ from app.presenters import (
     order_view,
     order_views,
     plan_view,
+    reinstall_view,
     rental_view,
 )
+from app.provisioning.service import active_job, latest_jobs
+from app.provisioning.ssh import fingerprint
+from app.provisioning.systems import label
 from app.schemas import (
     AllocationInput,
     Credentials,
@@ -256,6 +260,8 @@ def reveal_password(rental_id: int, user: Customer, db: Db):
     rental, _ = owned_rental(db, rental_id, user, lock=True)
     require_active(rental)
     server = db.get(Server, rental.server_id)
+    if server.state == "preparing":
+        raise HTTPException(409, "The server is being reinstalled")
     record(db, user, "password_viewed", "rental", rental.id, "Viewed by owner")
     return {"password": decrypt_password(server.password_ciphertext)}
 
@@ -333,6 +339,7 @@ def matching_servers(db: Db, orders: list[Order]) -> dict:
                 "id": server.id,
                 "name": server.name,
                 "address": str(server.address),
+                "ssh_port": server.ssh_port,
             }
         )
     return matches
@@ -352,6 +359,11 @@ def server_view(server: Server) -> dict:
         "ram_gb": server.ram_gb,
         "disk_gb": server.disk_gb,
         "state": server.state,
+        "ssh_port": server.ssh_port,
+        "detected_os": server.detected_os,
+        "system": label(server.detected_os),
+        "ssh_user": server.ssh_user,
+        "host_key": fingerprint(server.host_key),
     }
 
 
@@ -374,9 +386,11 @@ POOL_FILTERS = {
 }
 
 
-def pool_item(row) -> dict:
+def pool_item(row, jobs: dict) -> dict:
     server, rental_id, status, expires_at, customer = row
+    job = jobs.get(server.id)
     return {
+        "reinstall": reinstall_view(job) if job else None,
         **server_view(server),
         "rental_id": rental_id,
         "rental_status": status,
@@ -403,8 +417,9 @@ def server_pool(
         descending=False,
         key=lambda row: (row[0].name, row[0].id),
     )
+    jobs = latest_jobs(db, [row[0].id for row in result["rows"]])
     return {
-        "items": [pool_item(row) for row in result["rows"]],
+        "items": [pool_item(row, jobs) for row in result["rows"]],
         "next_cursor": result["next_cursor"],
     }
 
@@ -414,7 +429,7 @@ def pool_server(server_id: int, user: Operator, db: Db):
     row = db.execute(POOL_ROWS.where(Server.id == server_id)).first()
     if not row:
         raise HTTPException(404, "Server not found")
-    return pool_item(row)
+    return pool_item(row, latest_jobs(db, [server_id]))
 
 
 @router.post("/operator/servers", status_code=201)
@@ -469,9 +484,21 @@ def operations(
         descending=descending,
         key=lambda row: [getattr(row[0], column.key) for column in columns],
     )
+    jobs = latest_jobs(db, [row[2].id for row in result["rows"]])
     items = [
         {
             **operation_view(item),
+            "server_id": server.id,
+            "server_state": server.state,
+            "system": label(server.detected_os),
+            "host_key": fingerprint(server.host_key),
+            # The server's latest job, if it belongs to this request.
+            "reinstall": (
+                reinstall_view(jobs[server.id])
+                if server.id in jobs
+                and jobs[server.id].operation_id == item.id
+                else None
+            ),
             "server_name": server.name,
             "address": str(server.address),
             "customer": email,
@@ -507,6 +534,8 @@ def suspend(rental_id: int, user: Operator, db: Db):
     server = db.scalar(
         select(Server).where(Server.id == rental.server_id).with_for_update()
     )
+    if active_job(db, server.id):
+        raise HTTPException(409, "The server is being reinstalled")
     rental.status = "suspended"
     rental.power = "stopped"
     order.status = "expired"
@@ -544,6 +573,8 @@ def prepare(rental_id: int, data: PreparationInput, user: Operator, db: Db):
     server = db.scalar(
         select(Server).where(Server.id == rental.server_id).with_for_update()
     )
+    if active_job(db, server.id):
+        raise HTTPException(409, "The server is being reinstalled")
     if data.password == decrypt_password(server.password_ciphertext):
         raise HTTPException(
             409, "Set a new password before reusing the server"

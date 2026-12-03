@@ -170,7 +170,11 @@ def allocate(
 
 
 def request_operation(
-    db: Session, user: User, rental_id: int, kind: str
+    db: Session,
+    user: User,
+    rental_id: int,
+    kind: str,
+    target_os: str | None = None,
 ) -> OperationRequest:
     rental, _ = owned_rental(db, rental_id, user, lock=True)
     require_active(rental)
@@ -184,12 +188,16 @@ def request_operation(
         raise HTTPException(
             409, "An operation is already waiting for execution"
         )
-    if (kind == "start") == (rental.power == "running"):
+    running = rental.power == "running"
+    if kind != "reinstall" and (kind == "start") == running:
         raise HTTPException(
             409, "This operation does not match the power state"
         )
     operation = OperationRequest(
-        rental_id=rental.id, requested_by=user.id, kind=kind
+        rental_id=rental.id,
+        requested_by=user.id,
+        kind=kind,
+        target_os=target_os,
     )
     db.add(operation)
     db.flush()
@@ -212,6 +220,17 @@ def resolve_operation(
     )
     if operation.status != "pending":
         raise HTTPException(409, "This request has already been resolved")
+    if operation.kind == "reinstall":
+        if status == "completed":
+            raise HTTPException(409, "Approve the system change instead")
+        server = db.scalar(
+            select(Server)
+            .where(Server.id == rental.server_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if server.state == "preparing":
+            raise HTTPException(409, "The reinstall has already started")
     if status == "completed":
         require_active(rental)
         rental.power = "stopped" if operation.kind == "stop" else "running"

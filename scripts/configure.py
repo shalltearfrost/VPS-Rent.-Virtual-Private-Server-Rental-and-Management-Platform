@@ -24,7 +24,9 @@ def main() -> None:
         "PUBLIC_URL=http://127.0.0.1:8000\n"
         "# Google sign-in OAuth client (empty disables Google sign-in)\n"
         "GOOGLE_CLIENT_ID=\n"
-        "GOOGLE_CLIENT_SECRET=\n",
+        "GOOGLE_CLIENT_SECRET=\n"
+        "# Private SSH key for OS reinstalls (empty disables them)\n"
+        "PROVISION_SSH_KEY_FILE=\n",
         encoding="utf-8",
     )
     print("Created .env with random local credentials.")

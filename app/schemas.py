@@ -55,6 +55,7 @@ class ServerInput(Input):
     ram_gb: int = Field(ge=1, le=4096)
     disk_gb: int = Field(ge=1, le=100000)
     ssh_user: str = Field(pattern=r"^[a-z_][a-z0-9_-]{0,31}$")
+    ssh_port: int = Field(default=22, ge=1, le=65535)
     password: str = Field(min_length=12, max_length=128)
 
 

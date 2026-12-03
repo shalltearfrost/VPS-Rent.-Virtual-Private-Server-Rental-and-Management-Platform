@@ -16,6 +16,9 @@ from app.billing.service import run_billing_cycle
 from app.config import get_settings
 from app.database import get_engine
 from app.googleAuth.routes import router as google_router
+from app.provisioning.routes import customer_router as systems_router
+from app.provisioning.routes import router as provisioning_router
+from app.provisioning.service import run_reinstall_cycle
 from app.services import flag_expired
 
 logger = logging.getLogger(__name__)
@@ -31,6 +34,22 @@ def billing_cycle() -> None:
     gateway = configured_gateway()
     if gateway is not None:
         run_billing_cycle(get_engine(), gateway)
+
+
+async def reinstall_worker(stop: asyncio.Event) -> None:
+    # Separate from the expiry worker: preparing a server takes minutes.
+    while not stop.is_set():
+        try:
+            if get_settings().provision_ssh_key_file:
+                await asyncio.to_thread(run_reinstall_cycle, get_engine())
+        except OperationalError:
+            logger.warning("Reinstalls postponed: database unavailable")
+        except Exception:
+            logger.exception("Reinstall cycle failed")
+        try:
+            await asyncio.wait_for(stop.wait(), 10)
+        except TimeoutError:
+            continue
 
 
 async def expiry_worker(stop: asyncio.Event) -> None:
@@ -57,10 +76,13 @@ async def expiry_worker(stop: asyncio.Event) -> None:
 async def lifespan(app: FastAPI):
     get_settings()
     stop = asyncio.Event()
-    task = asyncio.create_task(expiry_worker(stop))
+    tasks = [
+        asyncio.create_task(expiry_worker(stop)),
+        asyncio.create_task(reinstall_worker(stop)),
+    ]
     yield
     stop.set()
-    await task
+    await asyncio.gather(*tasks)
     get_engine().dispose()
 
 
@@ -68,6 +90,8 @@ app = FastAPI(title="VPS Rent", version="0.3.0", lifespan=lifespan)
 app.include_router(router)
 app.include_router(billing_router)
 app.include_router(google_router)
+app.include_router(provisioning_router)
+app.include_router(systems_router)
 app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="assets")
 
 

@@ -12,9 +12,11 @@ from app.models import (
     Order,
     Payment,
     Plan,
+    Reinstall,
     Rental,
     Server,
 )
+from app.provisioning.systems import label
 
 
 def plan_view(plan: Plan) -> dict:
@@ -52,6 +54,7 @@ def operation_view(operation: OperationRequest) -> dict:
         "id": operation.id,
         "rental_id": operation.rental_id,
         "kind": operation.kind,
+        "target": label(operation.target_os),
         "status": operation.status,
         "result": operation.result,
         "created_at": operation.created_at,
@@ -67,6 +70,18 @@ def rental_view(db: Session, rental: Rental) -> dict:
         .where(OperationRequest.rental_id == rental.id)
         .order_by(OperationRequest.id.desc())
     ).all()
+    job = db.scalar(
+        select(Reinstall)
+        .join(
+            OperationRequest, OperationRequest.id == Reinstall.operation_id
+        )
+        .where(
+            OperationRequest.rental_id == rental.id,
+            OperationRequest.status == "pending",
+        )
+        .order_by(Reinstall.id.desc())
+        .limit(1)
+    )
     return {
         "id": rental.id,
         "order_id": order.id,
@@ -74,6 +89,11 @@ def rental_view(db: Session, rental: Rental) -> dict:
         "name": server.name,
         "address": str(server.address),
         "ssh_user": server.ssh_user,
+        "ssh_port": server.ssh_port,
+        "system": label(server.detected_os),
+        "detected_os": server.detected_os,
+        # Status only: technical errors are for operators.
+        "reinstall": job.status if job else None,
         "plan_name": order.plan_name,
         "cpu": order.cpu,
         "ram_gb": order.ram_gb,
@@ -143,3 +163,16 @@ def order_views(db: Session, orders: list[Order]) -> list[dict]:
 
 def order_view(db: Session, order: Order) -> dict:
     return order_views(db, [order])[0]
+
+
+def reinstall_view(job: Reinstall) -> dict:
+    return {
+        "id": job.id,
+        "server_id": job.server_id,
+        "os": job.target_os,
+        "system": label(job.target_os),
+        "status": job.status,
+        "error": job.error,
+        "created_at": job.created_at,
+        "finished_at": job.finished_at,
+    }

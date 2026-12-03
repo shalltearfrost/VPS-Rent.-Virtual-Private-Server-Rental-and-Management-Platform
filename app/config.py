@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     auto_renew_days_before: int = Field(default=3, ge=1, le=25)
     auto_renew_retry_hours: int = Field(default=12, ge=1, le=72)
 
+    # Private key used to reinstall servers over SSH. Empty disables it.
+    provision_ssh_key_file: str = ""
+    reinstall_timeout_minutes: int = Field(default=60, ge=10, le=240)
+
     # Google sign-in requires both OAuth credentials.
     google_client_id: str = ""
     google_client_secret: SecretStr = SecretStr("")

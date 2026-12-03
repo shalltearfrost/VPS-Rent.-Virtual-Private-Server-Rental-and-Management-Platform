@@ -350,3 +350,7 @@ body { margin: 0; background: #fff; }
 
 /* Google sign-in is a link: OAuth needs a full page navigation. */
 #vps-rent-app .vr-google { display: inline-flex; align-items: center; justify-content: center; justify-self: start; text-decoration: none; }
+
+/* Reinstall: two forms in one card, and the steps inside a panel. */
+#vps-rent-app .vr-server-panel > .vr-form + .vr-form { border-top: 1px solid var(--vr-line); }
+#vps-rent-app .vr-server-content > .vr-order-progress { margin-block: 6px; }
