@@ -351,7 +351,7 @@
     const waiting = state.orders.filter(order => !order.rental_id);
     const rows = state.rentals.map(rental => `<button type="button" class="vr-server-row" data-page="server" data-id="${rental.id}">
       <span class="vr-server-name"><strong>${safe(rental.name)}</strong><small>${safe(rental.plan_name)} · ${resources(rental)}</small></span>
-      <span class="vr-server-row-status"><span class="vr-small">Until ${date(rental.expires_at)}${rental.auto_renew_card_id && activeRental(rental) ? ' · Auto-renew on' : ''}</span>${badge(activeRental(rental) ? rental.power : rental.status)}<span class="vr-server-manage">Manage →</span></span>
+      <span class="vr-server-row-status"><span class="vr-small">Until ${date(rental.expires_at)}${rental.auto_renew_card_id && activeRental(rental) ? ' · Auto-renew on' : ''}</span>${serverBadge(rental)}<span class="vr-server-manage">Manage →</span></span>
     </button>`).concat(waiting.map(order => `<div class="vr-server-row"><span class="vr-server-name"><strong>${safe(order.plan_name)}</strong><small>${resources(order)}</small></span><span class="vr-server-row-status">${badge(order.status)}</span></div>`));
     return heading('My servers') + `<div class="vr-server-list">${rows.join('') || empty('No servers yet', 'plans', 'View plans')}</div>`;
   }
@@ -364,7 +364,7 @@
     const change = rental.operations.find(item => item.kind === 'reinstall' && item.status === 'pending');
     const disabled = pending || !activeRental(rental);
     return back('servers', 'My servers') + heading(rental.name) + `<section class="vr-server-panel" aria-label="Server control panel">
-        <div class="vr-server-toolbar">${rental.reinstall && rental.reinstall !== 'failed' ? `<span class="vr-badge vr-info">${rental.reinstall === 'installing' ? 'Installing' : 'Preparing'} ${safe(change?.target)}</span>` : badge(activeRental(rental) ? rental.power : rental.status)}
+        <div class="vr-server-toolbar">${serverBadge(rental)}
           <div class="vr-actions" role="group" aria-label="Server operations">
             ${button(running ? 'Stop' : 'Start', `data-action="operation" data-id="${id}" data-kind="${running ? 'stop' : 'start'}" ${disabled ? 'disabled' : ''}`)}
             ${button('Restart', `data-action="operation" data-id="${id}" data-kind="restart" ${disabled || !running ? 'disabled' : ''}`)}
@@ -375,7 +375,7 @@
           <div><dt>IP address</dt><dd>${safe(rental.address)}</dd><dd class="vr-server-connection"><code class="vr-command">ssh ${rental.ssh_port === 22 ? '' : `-p ${rental.ssh_port} `}${safe(rental.ssh_user)}@${safe(rental.address)}</code></dd></div>
           <div><dt>Default user</dt><dd>${safe(rental.ssh_user)}</dd><dd class="vr-server-password">
             <label for="vr-server-password">Password</label><input id="vr-server-password" type="text" hidden readonly autocomplete="off" spellcheck="false">
-            ${button('Show', `data-action="password" data-id="${id}" aria-controls="vr-server-password" aria-pressed="false" aria-label="Show server password" ${!activeRental(rental) || rental.reinstall ? 'disabled' : ''}`)}
+            ${button('Show', `data-action="password" data-id="${id}" aria-controls="vr-server-password" aria-pressed="false" aria-label="Show server password" ${!activeRental(rental) || rental.unavailable ? 'disabled' : ''}`)}
           </dd></div>
           <div><dt>${rental.system ? 'System' : 'Rental term'}</dt><dd>${rental.system ? safe(rental.system) : duration(rental.term)}</dd></div><div><dt>Expires</dt><dd>${date(rental.expires_at)}</dd></div>
         </dl>
@@ -387,14 +387,29 @@
     return `<ol class="vr-order-progress">${names.map((name, index) => `<li${index < current ? ' class="vr-step-complete"' : ''}${index === current ? ' aria-current="step"' : ''}><span class="vr-step-marker">${index < current ? '✓' : index + 1}</span><span>${name}</span></li>`).join('')}</ol>`;
   }
 
+  // What the machine is doing now, not only its last recorded power state.
+  function serverBadge(rental) {
+    const info = text => `<span class="vr-badge vr-info">${safe(text)}</span>`;
+    const operation = rental.operations.find(item => item.status === 'pending');
+    const target = operation?.target || 'system';
+    if (['queued', 'preparing'].includes(rental.reinstall)) return info(`Preparing ${target}`);
+    if (rental.reinstall === 'installing') return info(`Installing ${target}`);
+    if (rental.unavailable) return '<span class="vr-badge vr-bad">Reinstall failed</span>';
+    if (!activeRental(rental)) return badge(rental.status);
+    if (operation?.automation === 'running') return info(operation.kind === 'stop' ? 'Stopping' : 'Restarting');
+    return badge(rental.power);
+  }
+
   function changeProgress(rental, change) {
-    const text = rental.reinstall === 'failed'
+    const text = rental.reinstall === 'failed' && !rental.unavailable
+      ? 'The installation could not start. The server was not changed; an operator will check it.'
+      : rental.reinstall === 'failed'
       ? 'The installation did not finish. An operator is checking the server.'
       : ['queued', 'preparing'].includes(rental.reinstall) ? 'Preparing the installer. The disk has not been erased yet.'
       : rental.reinstall ? 'Usually 5–20 minutes. The server is unreachable meanwhile. Show the new password here when it is ready.'
         : rental.automated ? `The change to ${safe(change.target)} starts automatically within a minute.`
           : `An operator will review the change to ${safe(change.target)}. Nothing is erased yet.`;
-    return progress(['Requested', rental.automated || rental.reinstall ? 'Preparing' : 'Approved', 'Installing', 'Ready'], ['installing', 'failed'].includes(rental.reinstall) ? 2 : 1)
+    return progress(['Requested', rental.automated || rental.reinstall ? 'Preparing' : 'Approved', 'Installing', 'Ready'], rental.reinstall === 'installing' || rental.unavailable && rental.reinstall === 'failed' ? 2 : 1)
       + `<p class="vr-small${rental.reinstall === 'failed' ? ' vr-payment-error' : ''}">${text}</p>`;
   }
 
@@ -1053,16 +1068,26 @@
       notice(error.message, true);
     }
   }
+  // Something is running now, so its status is refreshed more often.
+  const inProgress = () => state.rentals.some(rental => rental.unavailable
+      || rental.operations.some(item => item.status === 'pending'))
+    || state.pool.some(server => activeJob(server.reinstall))
+    || state.operations.some(item => item.status === 'pending' && (item.automation === 'running' || activeJob(item.reinstall)))
+    || Boolean(activeJob(state.server?.reinstall));
+  let tick = 0;
   setInterval(async () => {
+    tick += 1;
+    if (tick % 3 && !inProgress()) return;
     if (document.hidden || state.loading || !state.user) return;
     if (!['orders', 'servers', 'server', 'renew', 'queue', 'operations', 'pool', 'reinstall', 'tickets', 'ticket', 'history'].includes(route().page)) return;
-    if (main.contains(document.activeElement)) return;
+    // A focused button must not freeze the status of a running job.
+    if (main.contains(document.activeElement) && (!inProgress() || document.activeElement.matches('input, textarea, select'))) return;
     if (main.querySelector('#vr-server-password:not([hidden])')) return;
     if (main.querySelector('form[data-dirty="true"]')) return;
     state.loading = true;
     try { await refresh(); }
     catch (error) { notice(error.message, true); }
     finally { state.loading = false; }
-  }, 15000);
+  }, 5000);
   start();
 })();

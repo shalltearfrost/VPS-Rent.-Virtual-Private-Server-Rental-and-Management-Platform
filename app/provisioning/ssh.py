@@ -64,8 +64,9 @@ class Host:
         address: str,
         port: int,
         user: str,
-        key: paramiko.PKey,
+        key: paramiko.PKey | None,
         expected_host_key: str | None,
+        password: str | None = None,
     ):
         self.user = user
         policy = PinnedHostKey(expected_host_key)
@@ -77,6 +78,7 @@ class Host:
                 port=port,
                 username=user,
                 pkey=key,
+                password=password,
                 allow_agent=False,
                 look_for_keys=False,
                 timeout=15,
@@ -97,15 +99,15 @@ class Host:
     def __exit__(self, *args):
         self.client.close()
 
-    def run(self, script: str, timeout: int = 60) -> str:
-        """Run a shell script as root and return its combined output.
+    def run(self, script: str, timeout: int = 60, as_root: bool = True) -> str:
+        """Run a shell script and return its combined output.
 
         The script travels through stdin, so nothing in it (a password, for
         example) appears in the remote process list.
         """
         command = (
             "sh -s"
-            if self.user == "root"
+            if self.user == "root" or not as_root
             else 'sudo -n sh -s -- "${SSH_CONNECTION##* }"'
         )
         deadline = time.monotonic() + timeout
@@ -152,3 +154,33 @@ def connect(
     if key is None:
         raise SSHError("PROVISION_SSH_KEY_FILE is not configured")
     return Host(address, port, user, key, expected_host_key)
+
+
+def install_key(address: str, port: int, user: str, password: str) -> str:
+    """Add the platform key using the stored password; return the host key.
+
+    The host key is trusted on this first contact. The key sign-in that
+    follows must reach a host with the same one.
+    """
+    key = platform_key()
+    if key is None:
+        raise SSHError("PROVISION_SSH_KEY_FILE is not configured")
+    line = f"{public_line(key)} vpsrent-platform"
+    with Host(address, port, user, None, None, password) as host:
+        host.run(
+            f"""
+set -e
+umask 077
+mkdir -p "$HOME/.ssh"
+file="$HOME/.ssh/authorized_keys"
+touch "$file"
+if ! grep -qF '{public_line(key)}' "$file"; then
+  if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then
+    echo >> "$file"
+  fi
+  echo '{line}' >> "$file"
+fi
+""",
+            as_root=False,
+        )
+        return host.host_key

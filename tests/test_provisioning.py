@@ -29,6 +29,8 @@ class FakeVPS(paramiko.ServerInterface):
 
     def __init__(self, client_key):
         self.client_key = client_key
+        self.password = None
+        self.allow_key = True
         self.host_key = paramiko.ECDSAKey.generate()
         self.os = ("ubuntu", "22.04")
         self.arch = "x86_64"
@@ -63,10 +65,15 @@ class FakeVPS(paramiko.ServerInterface):
             transport.close()
 
     def get_allowed_auths(self, username):
-        return "publickey"
+        return "publickey,password"
+
+    def check_auth_password(self, username, password):
+        if self.password and password == self.password:
+            return paramiko.AUTH_SUCCESSFUL
+        return paramiko.AUTH_FAILED
 
     def check_auth_publickey(self, username, key):
-        if key == self.client_key:
+        if self.allow_key and key == self.client_key:
             return paramiko.AUTH_SUCCESSFUL
         return paramiko.AUTH_FAILED
 
@@ -97,6 +104,8 @@ class FakeVPS(paramiko.ServerInterface):
                 f"arch={self.arch}\nboot_id={self.boot_id}\n"
                 f"root_fs={self.root_fs}\nmarker={int(self.marker)}\nssh_port=22\n"
             ), 0
+        if "authorized_keys" in script:
+            self.allow_key = True
         if script == remote.RESET_SCRIPT:
             self.marker = False
         elif "--ssh-key" in script:
@@ -455,7 +464,8 @@ def test_customer_system_change(
     cycle(test_database, db)
     path = f"/api/rentals/{active_rental['id']}"
     assert any("--ssh-port 22" in script for script in vps.scripts)
-    assert customer.get(path).json()["reinstall"] == "installing"
+    busy = customer.get(path).json()
+    assert (busy["reinstall"], busy["unavailable"]) == ("installing", True)
     assert customer.post(f"{path}/reveal-password").status_code == 409
     rejected = {"status": "rejected", "result": "no"}
     assert operator.post(resolve, json=rejected).status_code == 409
@@ -470,6 +480,7 @@ def test_customer_system_change(
     assert view["status"] == "active"
     assert view["system"] == "Debian 13"
     assert view["reinstall"] is None
+    assert view["unavailable"] is False
     assert view["operations"][0]["status"] == "completed"
     assert server.state == "assigned"
     shown = customer.post(f"{path}/reveal-password").json()["password"]

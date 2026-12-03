@@ -101,6 +101,8 @@ def rental_view(db: Session, rental: Rental) -> dict:
         ),
         # Status only: technical errors are for operators.
         "reinstall": job.status if job else None,
+        # The old system is gone or about to be replaced.
+        "unavailable": server.state == "preparing",
         "plan_name": order.plan_name,
         "cpu": order.cpu,
         "ram_gb": order.ram_gb,

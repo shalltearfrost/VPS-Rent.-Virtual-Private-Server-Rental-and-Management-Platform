@@ -9,7 +9,7 @@ import pytest
 from app import automation
 from app.config import get_settings
 from app.models import OperationRequest, Order, Payment, Rental, Server
-from app.provisioning import remote, service
+from app.provisioning import remote, service, ssh
 from app.security import encrypt_password, now
 from tests.conftest import PASSWORD, pay
 
@@ -26,6 +26,8 @@ from tests.test_provisioning import (  # noqa: F401
 
 @pytest.fixture
 def run(test_database, db):
+    automation.next_contact.clear()
+
     def cycle():
         automation.run_automation_cycle(test_database)
         service.run_reinstall_cycle(test_database)
@@ -120,6 +122,67 @@ def test_automation_can_be_disabled(paid_order, run, db, monkeypatch):
     monkeypatch.setattr(get_settings(), "automation", False)
     run()
     assert db.query(Rental).count() == 0
+
+
+# --- first contact
+
+
+def test_key_is_installed_with_the_stored_password(
+    server, vps, run, db, key_file
+):
+    vps.allow_key = False
+    vps.password = PASSWORD
+    run()
+    assert db.get(Server, server.id).host_key == ssh.public_line(vps.host_key)
+    assert db.get(Server, server.id).detected_os == "ubuntu-22.04"
+    installed = [s for s in vps.scripts if "authorized_keys" in s]
+    assert len(installed) == 1
+    assert ssh.public_line(key_file) in installed[0]
+    # The stored password is never written to the server.
+    assert not any(PASSWORD in text for text in vps.scripts + vps.commands)
+    run()
+    assert len([s for s in vps.scripts if "authorized_keys" in s]) == 1
+
+
+def test_wrong_password_is_not_hammered(server, vps, run, db):
+    vps.allow_key = False
+    vps.password = "another-password"
+    run()
+    connections = len(vps.transports)
+    run()
+    run()
+    assert len(vps.transports) == connections
+    assert db.get(Server, server.id).host_key is None
+
+
+def test_host_must_not_change_between_the_two_sign_ins(
+    server, vps, run, db, monkeypatch
+):
+    vps.allow_key = False
+    vps.password = PASSWORD
+    install = service.install_key
+
+    def swap(*args):
+        seen = install(*args)
+        vps.host_key = paramiko.ECDSAKey.generate()
+        return seen
+
+    monkeypatch.setattr(service, "install_key", swap)
+    run()
+    assert db.get(Server, server.id).host_key is None
+
+
+def test_request_on_a_new_server_needs_no_operator(
+    clients, server, active_rental, vps, run, db
+):
+    vps.allow_key = False
+    vps.password = PASSWORD
+    operation = ask(clients["customer"], active_rental).json()["id"]
+    run()
+    assert any("--ssh-key" in script for script in vps.scripts)
+    vps.install(("debian", "13"))
+    run()
+    assert db.get(OperationRequest, operation).status == "completed"
 
 
 # --- power operations
@@ -274,13 +337,10 @@ def test_restart_times_out(
 
 
 def test_unchecked_server_stays_manual(
-    clients,
-    server,
-    active_rental,
-    vps,
-    run,
-    db,
+    clients, server, active_rental, vps, run, db
 ):
+    # Neither the platform key nor the stored password is accepted.
+    vps.allow_key = False
     operation = request(clients, active_rental, "restart")
     run()
     item = db.get(OperationRequest, operation)

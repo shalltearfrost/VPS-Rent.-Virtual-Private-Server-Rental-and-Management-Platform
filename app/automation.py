@@ -7,6 +7,7 @@ Whatever cannot be done automatically stays pending for an operator.
 
 import logging
 import socket
+import time
 from datetime import timedelta
 
 from fastapi import HTTPException
@@ -16,9 +17,9 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import OperationRequest, Order, Reinstall, Rental, Server, User
 from app.provisioning import remote
-from app.provisioning.service import request_reinstall
+from app.provisioning.service import first_contact, request_reinstall
 from app.provisioning.ssh import SSHError, connect
-from app.security import now
+from app.security import decrypt_password, now
 from app.services import allocate, record
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,9 @@ WORKER_LOCK = 0x76706F70
 TIMEOUT = timedelta(minutes=10)
 # sshd may close its port some seconds before the machine is really off.
 STOP_CHECK_DELAY = timedelta(seconds=45)
+# Unsuccessful sign-ins are repeated rarely, not to be banned by the server.
+CONTACT_INTERVAL = 600
+next_contact: dict[tuple, float] = {}
 RESULTS = {
     "start": "The server is running and answers over SSH.",
     "stop": "Stopped automatically over SSH.",
@@ -72,6 +76,54 @@ def allocate_waiting(engine: Engine) -> int:
             # For example, the payment needs review.
             logger.info("Order %s stays queued: %s", order_id, error.detail)
     return count
+
+
+def contact_new_servers(engine: Engine) -> None:
+    """Check SSH on servers nobody has checked yet."""
+    with Session(engine) as db:
+        unknown = db.scalars(
+            select(Server)
+            .where(
+                Server.host_key.is_(None),
+                Server.state.in_(("available", "assigned")),
+            )
+            .order_by(Server.id)
+        ).all()
+    for server in unknown:
+        # A changed endpoint or password is tried at once.
+        attempt = (server.id, server.password_ciphertext)
+        if time.monotonic() < next_contact.get(attempt, 0):
+            continue
+        next_contact[attempt] = time.monotonic() + CONTACT_INTERVAL
+        target = (str(server.address), server.ssh_port, server.ssh_user)
+        if not reachable(*target[:2]):
+            continue
+        try:
+            facts, host_key = first_contact(
+                target, decrypt_password(server.password_ciphertext)
+            )
+        except SSHError as error:
+            logger.info("Server %s: %s", server.id, error)
+            continue
+        with Session(engine) as db, db.begin():
+            current = db.get(Server, server.id, with_for_update=True)
+            if (
+                not current
+                or current.host_key
+                or current.state not in ("available", "assigned")
+                or current.password_ciphertext != server.password_ciphertext
+            ):
+                continue
+            current.host_key = host_key
+            current.detected_os = facts.system
+            record(
+                db,
+                None,
+                "server_probed",
+                "server",
+                current.id,
+                f"{facts.release_id} {facts.version_id}".strip(),
+            )
 
 
 def reachable(address: str, port: int) -> bool:
@@ -287,6 +339,7 @@ def run_automation_cycle(engine: Engine) -> None:
         if not lock.scalar(text("SELECT pg_try_advisory_lock(:key)"), key):
             return
         try:
+            contact_new_servers(engine)
             with Session(engine) as db:
                 pending = db.scalars(
                     select(OperationRequest.id)

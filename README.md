@@ -118,7 +118,9 @@ A background worker (every 10 seconds) replaces routine operator actions:
   provider API, so an operator starts it at the provider. The request then
   completes by itself.
 
-SSH actions need `PROVISION_SSH_KEY_FILE` and a server with a checked host key.
+SSH actions need `PROVISION_SSH_KEY_FILE`. The worker signs in to a new server
+with its stored password once, adds the platform key and remembers the host
+key (trusted on first contact).
 Without it customers can still request a system change; the operator installs
 it at the provider and confirms with a new password. Everything else, and every failure, stays pending for an operator with the
 reason shown; nothing is retried blindly. Set `AUTOMATION=false` to keep all
