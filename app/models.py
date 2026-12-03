@@ -140,7 +140,8 @@ class Server(Record, Timestamped, Base):
             name="server_resources_positive",
         ),
         CheckConstraint(
-            "state IN ('available', 'assigned', 'suspended', 'preparing')",
+            "state IN ('available', 'assigned', 'suspended', 'preparing', "
+            "'retired')",
             name="server_state",
         ),
         CheckConstraint(
@@ -384,13 +385,18 @@ class OperationRequest(Record, Timestamped, Base):
             name="operation_target_os",
         ),
         CheckConstraint(
+            "automation IN ('running', 'failed')",
+            name="operation_automation",
+        ),
+        CheckConstraint(
             "status IN ('pending', 'completed', 'rejected')",
             name="operation_status",
         ),
         CheckConstraint(
             "(status = 'pending' AND resolved_by IS NULL "
             "AND resolved_at IS NULL AND result IS NULL) OR "
-            "(status <> 'pending' AND resolved_by IS NOT NULL "
+            # A request completed by the system has no resolver.
+            "(status <> 'pending' "
             "AND resolved_at IS NOT NULL AND length(trim(result)) > 0 "
             "AND result IS NOT NULL)",
             name="operation_resolution",
@@ -424,6 +430,13 @@ class OperationRequest(Record, Timestamped, Base):
     result: Mapped[str | None] = mapped_column(Text)
     resolved_by: Mapped[int | None] = reference("users")
     resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    # NULL: not tried. "failed" leaves the request to an operator.
+    automation: Mapped[str | None] = mapped_column(String(16))
+    automation_note: Mapped[str | None] = mapped_column(Text)
+    boot_id: Mapped[str | None] = mapped_column(String(64))
+    started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
 

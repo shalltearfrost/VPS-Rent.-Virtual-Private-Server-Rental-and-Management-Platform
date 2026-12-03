@@ -58,19 +58,22 @@ def system_list() -> list[dict]:
 
 @customer_router.get("/systems")
 def available_systems(user: CurrentUser):
-    """Installable systems; empty while reinstalling is not configured."""
+    """Systems to choose from, and whether SSH reinstalls are configured."""
     try:
         enabled = platform_key() is not None
     except SSHError:
         enabled = False
-    return system_list() if enabled else []
+    return {"configured": enabled, "systems": system_list()}
 
 
 @customer_router.post("/rentals/{rental_id}/system-change", status_code=201)
 def system_change(
-    rental_id: int, data: ReinstallInput, user: Customer, db: Db, key: Key
+    rental_id: int, data: ReinstallInput, user: Customer, db: Db
 ):
-    """Ask an operator to erase the server and install a system."""
+    """Ask to erase the server and install a system.
+
+    Without SSH access an operator does it at the provider.
+    """
     return operation_view(
         request_system_change(db, user, rental_id, data.os, data.confirm_name)
     )

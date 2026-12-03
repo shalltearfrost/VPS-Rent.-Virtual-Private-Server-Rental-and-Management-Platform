@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.api import router
+from app.automation import run_automation_cycle
 from app.billing.monobank import configured_gateway
 from app.billing.routes import router as billing_router
 from app.billing.service import run_billing_cycle
@@ -52,6 +53,21 @@ async def reinstall_worker(stop: asyncio.Event) -> None:
             continue
 
 
+async def automation_worker(stop: asyncio.Event) -> None:
+    # Separate from reinstalls, so a restart never waits for one.
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(run_automation_cycle, get_engine())
+        except OperationalError:
+            logger.warning("Automation postponed: database unavailable")
+        except Exception:
+            logger.exception("Automation cycle failed")
+        try:
+            await asyncio.wait_for(stop.wait(), 10)
+        except TimeoutError:
+            continue
+
+
 async def expiry_worker(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
@@ -79,6 +95,7 @@ async def lifespan(app: FastAPI):
     tasks = [
         asyncio.create_task(expiry_worker(stop)),
         asyncio.create_task(reinstall_worker(stop)),
+        asyncio.create_task(automation_worker(stop)),
     ]
     yield
     stop.set()

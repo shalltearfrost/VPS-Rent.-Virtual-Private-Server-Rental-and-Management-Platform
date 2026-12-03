@@ -22,11 +22,12 @@ from app.provisioning.ssh import (
     SSHError,
     connect,
     fingerprint,
+    install_key,
     platform_key,
     public_line,
 )
 from app.provisioning.systems import SYSTEMS
-from app.security import encrypt_password, now
+from app.security import decrypt_password, encrypt_password, now
 from app.services import (
     owned_rental,
     record,
@@ -68,9 +69,23 @@ def locked_server(db: Session, server_id: int) -> Server:
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if not server:
+    if not server or server.state == "retired":
         raise HTTPException(404, "Server not found")
     return server
+
+
+def first_contact(target: tuple, password: str):
+    """Sign in to a server whose host key is not known yet.
+
+    The platform key is tried first. A server that does not accept it gets
+    it through the password stored for that server.
+    """
+    try:
+        host = connect(*target, None)
+    except SSHError:
+        host = connect(*target, install_key(*target, password))
+    with host:
+        return remote.gather(host), host.host_key
 
 
 def probe(db: Session, user: User, server_id: int, trust: bool) -> dict:
@@ -82,11 +97,15 @@ def probe(db: Session, user: User, server_id: int, trust: bool) -> dict:
         raise HTTPException(409, "The server is being reinstalled")
     expected = None if trust else server.host_key
     try:
-        with connect(
-            str(server.address), server.ssh_port, server.ssh_user, expected
-        ) as host:
-            facts = remote.gather(host)
-            host_key = host.host_key
+        target = (str(server.address), server.ssh_port, server.ssh_user)
+        if expected is None:
+            facts, host_key = first_contact(
+                target, decrypt_password(server.password_ciphertext)
+            )
+        else:
+            with connect(*target, expected) as host:
+                facts = remote.gather(host)
+                host_key = host.host_key
     except SSHError as error:
         raise HTTPException(502, str(error)) from error
     server = locked_server(db, server_id)
@@ -254,10 +273,13 @@ def complete(
         operation = db.get(
             OperationRequest, job.operation_id, with_for_update=True
         )
+        requester = db.get(User, job.requested_by)
         if operation.status == "pending":
             operation.status = "completed"
             operation.result = f"{SYSTEMS[system][3]} installed."
-            operation.resolved_by = job.requested_by
+            # Requested by the customer: the system did it.
+            if requester.role != "customer":
+                operation.resolved_by = requester.id
             operation.resolved_at = now()
     server = locked_server(db, job.server_id)
     server.password_ciphertext = encrypt_password(password)
@@ -292,7 +314,9 @@ def prepare_job(engine: Engine, job_id: int) -> None:
             try:
                 host.run(remote.upload_script(content), 120)
                 host.run(
-                    remote.prepare_script(system, key, facts.ssh_port),
+                    remote.prepare_script(
+                        system, key, facts.ssh_port, facts.arch
+                    ),
                     PREPARE_TIMEOUT,
                 )
             except SSHError as error:

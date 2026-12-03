@@ -1,8 +1,9 @@
 import calendar
+import secrets
 from datetime import timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -13,11 +14,12 @@ from app.models import (
     Payment,
     PaymentCard,
     Plan,
+    Reinstall,
     Rental,
     Server,
     User,
 )
-from app.security import now
+from app.security import decrypt_password, encrypt_password, now
 
 
 def record(
@@ -40,10 +42,10 @@ def record(
 
 
 def owned_order(
-    db: Session, order_id: int, user: User, *, lock: bool = False
+    db: Session, order_id: int, user: User | None, *, lock: bool = False
 ) -> Order:
     query = select(Order).where(Order.id == order_id)
-    if user.role == "customer":
+    if user and user.role == "customer":
         query = query.where(Order.customer_id == user.id)
     if lock:
         query = query.with_for_update().execution_options(
@@ -125,8 +127,9 @@ def initial_card(db: Session, order: Order) -> int | None:
 
 
 def allocate(
-    db: Session, operator: User, order_id: int, server_id: int
+    db: Session, operator: User | None, order_id: int, server_id: int
 ) -> Rental:
+    """Assign a server; no operator means the system does it."""
     order = owned_order(db, order_id, operator, lock=True)
     if order.status != "awaiting_allocation":
         raise HTTPException(409, "Only paid queued orders can be allocated")
@@ -169,6 +172,38 @@ def allocate(
     return rental
 
 
+def remove_server(db: Session, operator: User, server_id: int) -> None:
+    """Delete a server, or retire it when past rentals refer to it."""
+    server = db.scalar(
+        select(Server).where(Server.id == server_id).with_for_update()
+    )
+    if not server or server.state == "retired":
+        raise HTTPException(404, "Server not found")
+    rentals = db.scalars(
+        select(Rental.status).where(Rental.server_id == server.id)
+    ).all()
+    if any(status != "ended" for status in rentals):
+        raise HTTPException(409, "This server still has a rental")
+    if db.scalar(
+        select(Reinstall.id).where(
+            Reinstall.server_id == server.id, Reinstall.finished_at.is_(None)
+        )
+    ):
+        raise HTTPException(409, "The server is being reinstalled")
+    record(db, operator, "server_removed", "server", server.id, server.name)
+    if rentals:
+        # Orders and invoices keep their history. The suffix frees the name.
+        suffix = f" (deleted #{server.id})"
+        server.name = server.name[: 40 - len(suffix)] + suffix
+        server.state = "retired"
+        server.password_ciphertext = encrypt_password(secrets.token_urlsafe())
+        server.host_key = None
+        server.detected_os = None
+        return
+    db.execute(delete(Reinstall).where(Reinstall.server_id == server.id))
+    db.delete(server)
+
+
 def request_operation(
     db: Session,
     user: User,
@@ -206,7 +241,13 @@ def request_operation(
 
 
 def resolve_operation(
-    db: Session, user: User, operation_id: int, status: str, result: str
+    db: Session,
+    user: User,
+    operation_id: int,
+    status: str,
+    result: str,
+    password: str | None = None,
+    ssh_user: str = "root",
 ) -> OperationRequest:
     operation = db.get(OperationRequest, operation_id)
     if not operation:
@@ -220,16 +261,36 @@ def resolve_operation(
     )
     if operation.status != "pending":
         raise HTTPException(409, "This request has already been resolved")
+    if operation.automation == "running":
+        raise HTTPException(409, "This request is being executed")
     if operation.kind == "reinstall":
-        if status == "completed":
-            raise HTTPException(409, "Approve the system change instead")
         server = db.scalar(
             select(Server)
             .where(Server.id == rental.server_id)
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        if server.state == "preparing":
+        if db.scalar(
+            select(Reinstall.id).where(
+                Reinstall.server_id == server.id,
+                Reinstall.finished_at.is_(None),
+            )
+        ):
+            raise HTTPException(409, "The server is being reinstalled")
+        if status == "completed":
+            # Installed by hand at the provider.
+            if not password:
+                raise HTTPException(422, "Enter the new server password")
+            if password == decrypt_password(server.password_ciphertext):
+                raise HTTPException(409, "Set a new server password")
+            require_active(rental)
+            server.password_ciphertext = encrypt_password(password)
+            server.ssh_user = ssh_user
+            server.detected_os = operation.target_os
+            server.host_key = None
+            server.state = "assigned"
+        elif server.state == "preparing":
+            # The disk may be erased already, so it must be finished.
             raise HTTPException(409, "The reinstall has already started")
     if status == "completed":
         require_active(rental)

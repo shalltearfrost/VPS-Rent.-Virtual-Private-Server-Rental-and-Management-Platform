@@ -549,11 +549,45 @@ CREATE INDEX ix_reinstalls_operation_id ON reinstalls (operation_id);
 
 UPDATE alembic_version SET version_num='a7d4e1c90b52' WHERE alembic_version.version_num = 'f1a6c3b7d920';
 
+-- Running upgrade a7d4e1c90b52 -> c5e8f2a41d37
+
+ALTER TABLE operation_requests ADD COLUMN automation VARCHAR(16);
+
+ALTER TABLE operation_requests ADD COLUMN automation_note TEXT;
+
+ALTER TABLE operation_requests ADD COLUMN boot_id VARCHAR(64);
+
+ALTER TABLE operation_requests ADD COLUMN started_at TIMESTAMP WITH TIME ZONE;
+
+ALTER TABLE operation_requests ADD CONSTRAINT operation_automation CHECK (automation IN ('running', 'failed'));
+
+ALTER TABLE operation_requests DROP CONSTRAINT operation_resolution;
+
+ALTER TABLE operation_requests ADD CONSTRAINT operation_resolution CHECK ((status = 'pending' AND resolved_by IS NULL AND resolved_at IS NULL AND result IS NULL) OR (status <> 'pending' AND resolved_at IS NOT NULL AND length(trim(result)) > 0 AND result IS NOT NULL));
+
+UPDATE alembic_version SET version_num='c5e8f2a41d37' WHERE alembic_version.version_num = 'a7d4e1c90b52';
+
+-- Running upgrade c5e8f2a41d37 -> d2b9f6c1e845
+
+ALTER TABLE servers DROP CONSTRAINT server_state;
+
+ALTER TABLE servers ADD CONSTRAINT server_state CHECK (state IN ('available', 'assigned', 'suspended', 'preparing', 'retired'));
+
+UPDATE alembic_version SET version_num='d2b9f6c1e845' WHERE alembic_version.version_num = 'c5e8f2a41d37';
+
+-- Running upgrade a7d4e1c90b52 -> 0ac47bf623d1
+
 ALTER TABLE servers ADD CONSTRAINT uq_server_ssh_endpoint UNIQUE (address, ssh_port);
 
 ALTER TABLE servers DROP CONSTRAINT servers_address_key;
 
-UPDATE alembic_version SET version_num='0ac47bf623d1' WHERE alembic_version.version_num = 'a7d4e1c90b52';
+INSERT INTO alembic_version (version_num) VALUES ('0ac47bf623d1') RETURNING alembic_version.version_num;
+
+-- Running upgrade 0ac47bf623d1, d2b9f6c1e845 -> e7a3c8d15f94
+
+DELETE FROM alembic_version WHERE alembic_version.version_num = '0ac47bf623d1';
+
+UPDATE alembic_version SET version_num='e7a3c8d15f94' WHERE alembic_version.version_num = 'd2b9f6c1e845';
 
 COMMIT;
 

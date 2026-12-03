@@ -92,7 +92,17 @@ def migration_metadata():
 
     def drop_constraint(name, table_name, **kwargs):
         table = metadata.tables[table_name]
-        constraint = next(c for c in table.constraints if c.name == name)
+        # PostgreSQL names an anonymous unique constraint table_column_key.
+        constraint = next(
+            c
+            for c in table.constraints
+            if c.name == name
+            or (
+                c.name is None
+                and isinstance(c, sa.UniqueConstraint)
+                and "_".join([table_name, *c.columns.keys(), "key"]) == name
+            )
+        )
         table.constraints.remove(constraint)
 
     def drop_index(name, table_name):

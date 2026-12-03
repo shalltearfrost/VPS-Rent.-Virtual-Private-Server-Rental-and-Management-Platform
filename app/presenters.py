@@ -55,6 +55,7 @@ def operation_view(operation: OperationRequest) -> dict:
         "rental_id": operation.rental_id,
         "kind": operation.kind,
         "target": label(operation.target_os),
+        "automation": operation.automation,
         "status": operation.status,
         "result": operation.result,
         "created_at": operation.created_at,
@@ -92,8 +93,16 @@ def rental_view(db: Session, rental: Rental) -> dict:
         "ssh_port": server.ssh_port,
         "system": label(server.detected_os),
         "detected_os": server.detected_os,
+        # Requests run over SSH without an operator.
+        "automated": bool(
+            get_settings().automation
+            and get_settings().provision_ssh_key_file
+            and server.host_key
+        ),
         # Status only: technical errors are for operators.
         "reinstall": job.status if job else None,
+        # The old system is gone or about to be replaced.
+        "unavailable": server.state == "preparing",
         "plan_name": order.plan_name,
         "cpu": order.cpu,
         "ram_gb": order.ram_gb,

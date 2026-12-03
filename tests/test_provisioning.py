@@ -29,6 +29,8 @@ class FakeVPS(paramiko.ServerInterface):
 
     def __init__(self, client_key):
         self.client_key = client_key
+        self.password = None
+        self.allow_key = True
         self.host_key = paramiko.ECDSAKey.generate()
         self.os = ("ubuntu", "22.04")
         self.arch = "x86_64"
@@ -63,10 +65,15 @@ class FakeVPS(paramiko.ServerInterface):
             transport.close()
 
     def get_allowed_auths(self, username):
-        return "publickey"
+        return "publickey,password"
+
+    def check_auth_password(self, username, password):
+        if self.password and password == self.password:
+            return paramiko.AUTH_SUCCESSFUL
+        return paramiko.AUTH_FAILED
 
     def check_auth_publickey(self, username, key):
-        if key == self.client_key:
+        if self.allow_key and key == self.client_key:
             return paramiko.AUTH_SUCCESSFUL
         return paramiko.AUTH_FAILED
 
@@ -97,6 +104,8 @@ class FakeVPS(paramiko.ServerInterface):
                 f"arch={self.arch}\nboot_id={self.boot_id}\n"
                 f"root_fs={self.root_fs}\nmarker={int(self.marker)}\nssh_port=22\n"
             ), 0
+        if "authorized_keys" in script:
+            self.allow_key = True
         if script == remote.RESET_SCRIPT:
             self.marker = False
         elif "--ssh-key" in script:
@@ -448,17 +457,20 @@ def test_customer_system_change(
     assert probe(operator, server).status_code == 200
     resolve = f"/api/operator/operations/{operation}/resolve"
     completed = {"status": "completed", "result": "done"}
-    assert operator.post(resolve, json=completed).status_code == 409
+    assert operator.post(resolve, json=completed).status_code == 422
     assert approve(operator, operation, "wrong").status_code == 422
     assert approve(operator, operation).status_code == 202
 
     cycle(test_database, db)
     path = f"/api/rentals/{active_rental['id']}"
     assert any("--ssh-port 22" in script for script in vps.scripts)
-    assert customer.get(path).json()["reinstall"] == "installing"
+    busy = customer.get(path).json()
+    assert (busy["reinstall"], busy["unavailable"]) == ("installing", True)
     assert customer.post(f"{path}/reveal-password").status_code == 409
     rejected = {"status": "rejected", "result": "no"}
     assert operator.post(resolve, json=rejected).status_code == 409
+    completed["password"] = "A-new-password-1"
+    assert operator.post(resolve, json=completed).status_code == 409
     items = operator.get("/api/operator/operations").json()["items"]
     assert items[0]["reinstall"]["status"] == "installing"
 
@@ -468,6 +480,7 @@ def test_customer_system_change(
     assert view["status"] == "active"
     assert view["system"] == "Debian 13"
     assert view["reinstall"] is None
+    assert view["unavailable"] is False
     assert view["operations"][0]["status"] == "completed"
     assert server.state == "assigned"
     shown = customer.post(f"{path}/reveal-password").json()["password"]
@@ -537,11 +550,54 @@ def test_other_customers_cannot_change_system(clients, active_rental, server):
 
 def test_system_list(clients, key_file, monkeypatch):
     customer = clients["customer"]
-    assert len(customer.get("/api/systems").json()) == len(SYSTEMS)
+    body = customer.get("/api/systems").json()
+    assert body["configured"] is True
+    assert len(body["systems"]) == len(SYSTEMS)
     monkeypatch.setattr(get_settings(), "provision_ssh_key_file", "")
-    assert customer.get("/api/systems").json() == []
+    body = customer.get("/api/systems").json()
+    assert body["configured"] is False
+    assert len(body["systems"]) == len(SYSTEMS)
+
+
+def test_system_change_without_ssh(
+    clients, active_rental, db, monkeypatch, inventory
+):
+    monkeypatch.setattr(get_settings(), "provision_ssh_key_file", "")
+    customer, operator = clients["customer"], clients["operator"]
+    created = ask(customer, active_rental)
+    assert created.status_code == 201, created.text
+    operation = created.json()["id"]
+    assert approve(operator, operation).status_code == 503
+    path = f"/api/operator/operations/{operation}/resolve"
+    done = {"status": "completed", "result": "Installed"}
+    assert operator.post(path, json=done).status_code == 422
+    done["password"] = PASSWORD
+    assert operator.post(path, json=done).status_code == 409
+    done["password"] = "A-new-password-1"
+    assert operator.post(path, json=done).status_code == 200
+    rental = f"/api/rentals/{active_rental['id']}"
+    view = customer.get(rental).json()
+    assert (view["system"], view["ssh_user"]) == ("Debian 13", "root")
+    shown = customer.post(f"{rental}/reveal-password").json()
+    assert shown["password"] == "A-new-password-1"
 
 
 def test_fingerprint_matches_paramiko():
     key = paramiko.ECDSAKey.generate()
     assert ssh.fingerprint(ssh.public_line(key)) == key.fingerprint
+
+
+@pytest.mark.parametrize(
+    ("system", "arch", "minimal"),
+    [
+        ("ubuntu-26.04", "x86_64", True),
+        ("ubuntu-20.04", "x86_64", True),
+        ("ubuntu-24.04", "aarch64", True),
+        ("ubuntu-22.04", "aarch64", False),
+        ("debian-13", "x86_64", False),
+        ("alpine-3.24", "aarch64", False),
+    ],
+)
+def test_ubuntu_uses_the_minimal_image(system, arch, minimal):
+    script = remote.prepare_script(system, "ssh-ed25519 AAAA", 22, arch)
+    assert ("--minimal" in script) is minimal

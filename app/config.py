@@ -36,6 +36,8 @@ class Settings(BaseSettings):
 
     # Private key used to reinstall servers over SSH. Empty disables it.
     provision_ssh_key_file: str = ""
+    # Allocate paid orders and execute customer requests without an operator.
+    automation: bool = True
     reinstall_timeout_minutes: int = Field(default=60, ge=10, le=240)
 
     # Google sign-in requires both OAuth credentials.

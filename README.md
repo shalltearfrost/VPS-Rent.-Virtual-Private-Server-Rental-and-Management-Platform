@@ -17,8 +17,8 @@ game-server panels, proxy hosting and supplier resale are outside its scope.
 
 The supplied Beta rubric requires a working application and real PostgreSQL;
 it does not require purchasing live VPS inventory. The seed uses explicitly
-documented example IPs. Start, stop and restart follow the manual operator
-workflow from Stage 1. Only [OS reinstall](#os-reinstall-over-ssh) uses SSH.
+documented example IPs. On servers without SSH access, actions follow the
+manual operator workflow from Stage 1; see [Automation](#automation).
 
 ## Run
 
@@ -87,7 +87,7 @@ performing them at the provider when using real infrastructure.
 With a platform SSH key the application can install a chosen Linux system, or
 the current one again, on a VPS. It **erases the disk**. Operators reinstall
 free and suspended servers in Server pool; customers request a system change
-and an operator approves it in Operations.
+that starts automatically or, after a failure, is approved in Operations.
 
 1. Create a key: `ssh-keygen -t ed25519 -f .runtime/vps_key`.
 2. Set `PROVISION_SSH_KEY_FILE=.runtime/vps_key` in `.env` and restart.
@@ -103,6 +103,35 @@ listener and the worker reconnects using the external endpoint.
 
 Tests use an in-process SSH server that imitates a VPS. SSH preflight has
 also been verified on two real KVM guests sharing an IP address.
+
+## Automation
+
+A background worker (every 10 seconds) replaces routine operator actions:
+
+- **Allocation:** a paid order gets the first available server with exactly its
+  CPU, RAM and disk, oldest order first. Payments under review wait.
+- **Restart and stop:** executed over SSH. A restart is complete when the
+  kernel boot ID changes, a stop when the SSH port stays closed.
+- **System change:** starts without approval after the customer types the
+  server name.
+- **Start:** a powered-off machine cannot be started over SSH and there is no
+  provider API, so an operator starts it at the provider. The request then
+  completes by itself.
+
+SSH actions need `PROVISION_SSH_KEY_FILE`. The worker signs in to a new server
+with its stored password once, adds the platform key and remembers the host
+key (trusted on first contact).
+Without it customers can still request a system change; the operator installs
+it at the provider and confirms with a new password. Everything else, and every failure, stays pending for an operator with the
+reason shown; nothing is retried blindly. Set `AUTOMATION=false` to keep all
+actions manual, for example to demonstrate the operator workflow.
+
+## Deleting servers
+
+Operators can delete a server without an ongoing rental in Server pool. A
+server that was never rented is removed; one with past rentals is hidden, so
+orders and invoices keep their history. Adding its address and port again restores it.
+Nothing is changed at the provider.
 
 ## Google sign-in
 
