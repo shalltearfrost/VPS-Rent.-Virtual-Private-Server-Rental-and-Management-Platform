@@ -494,4 +494,60 @@ ALTER TABLE sessions ADD COLUMN authenticated_at TIMESTAMP WITH TIME ZONE;
 
 UPDATE alembic_version SET version_num='ebc4d38098b1' WHERE alembic_version.version_num = 'da8f0c21e37b';
 
+-- Running upgrade ebc4d38098b1 -> f1a6c3b7d920
+
+ALTER TABLE servers ADD COLUMN ssh_port INTEGER DEFAULT '22' NOT NULL;
+
+ALTER TABLE servers ADD COLUMN host_key TEXT;
+
+ALTER TABLE servers ADD COLUMN detected_os VARCHAR(32);
+
+ALTER TABLE servers ADD CONSTRAINT server_ssh_port CHECK (ssh_port BETWEEN 1 AND 65535);
+
+CREATE TABLE reinstalls (
+    server_id BIGINT NOT NULL,
+    requested_by BIGINT NOT NULL,
+    target_os VARCHAR(32) NOT NULL,
+    previous_state VARCHAR(16) NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    boot_id VARCHAR(64),
+    installing_at TIMESTAMP WITH TIME ZONE,
+    error TEXT,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    id BIGSERIAL NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT reinstall_status CHECK (status IN ('queued', 'preparing', 'installing', 'succeeded', 'failed')),
+    CONSTRAINT reinstall_finished CHECK ((status IN ('succeeded', 'failed')) = (finished_at IS NOT NULL)),
+    FOREIGN KEY(requested_by) REFERENCES users (id) ON DELETE RESTRICT,
+    FOREIGN KEY(server_id) REFERENCES servers (id) ON DELETE RESTRICT
+);
+
+CREATE INDEX ix_reinstalls_server_id ON reinstalls (server_id);
+
+CREATE INDEX ix_reinstalls_requested_by ON reinstalls (requested_by);
+
+CREATE UNIQUE INDEX uq_active_reinstall ON reinstalls (server_id) WHERE status IN ('queued', 'preparing', 'installing');
+
+UPDATE alembic_version SET version_num='f1a6c3b7d920' WHERE alembic_version.version_num = 'ebc4d38098b1';
+
+-- Running upgrade f1a6c3b7d920 -> a7d4e1c90b52
+
+ALTER TABLE operation_requests ADD COLUMN target_os VARCHAR(32);
+
+ALTER TABLE operation_requests DROP CONSTRAINT operation_kind;
+
+ALTER TABLE operation_requests ADD CONSTRAINT operation_kind CHECK (kind IN ('start', 'stop', 'restart', 'reinstall'));
+
+ALTER TABLE operation_requests ADD CONSTRAINT operation_target_os CHECK ((kind = 'reinstall') = (target_os IS NOT NULL));
+
+ALTER TABLE reinstalls ADD COLUMN operation_id BIGINT;
+
+ALTER TABLE reinstalls ADD CONSTRAINT reinstalls_operation_id_fkey FOREIGN KEY(operation_id) REFERENCES operation_requests (id) ON DELETE RESTRICT;
+
+CREATE INDEX ix_reinstalls_operation_id ON reinstalls (operation_id);
+
+UPDATE alembic_version SET version_num='a7d4e1c90b52' WHERE alembic_version.version_num = 'f1a6c3b7d920';
+
 COMMIT;
+

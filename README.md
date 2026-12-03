@@ -17,8 +17,8 @@ game-server panels, proxy hosting and supplier resale are outside its scope.
 
 The supplied Beta rubric requires a working application and real PostgreSQL;
 it does not require purchasing live VPS inventory. The seed uses explicitly
-documented example IPs. Infrastructure actions follow the manual operator
-workflow from Stage 1. They do not execute SSH or provider commands.
+documented example IPs. Start, stop and restart follow the manual operator
+workflow from Stage 1. Only [OS reinstall](#os-reinstall-over-ssh) uses SSH.
 
 ## Run
 
@@ -78,9 +78,27 @@ operator if keeping a customer session open.
 The three seeded servers use **192.0.2.0/24 documentation addresses**. They are
 database inventory for the Beta and cannot be reached over SSH. Operators can
 add real, already provisioned VPS credentials in Server pool. Start/stop/restart,
-suspension and preparation are recorded manual workflows: this version does not
-call a provider API or perform actual host commands. Confirm actions only after
+suspension and manual preparation are recorded workflows that do not call a
+provider API. Confirm actions only after
 performing them at the provider when using real infrastructure.
+
+## OS reinstall over SSH
+
+With a platform SSH key the application can install a chosen Linux system, or
+the current one again, on a VPS. It **erases the disk**. Operators reinstall
+free and suspended servers in Server pool; customers request a system change
+and an operator approves it in Operations.
+
+1. Create a key: `ssh-keygen -t ed25519 -f .runtime/vps_key`.
+2. Set `PROVISION_SSH_KEY_FILE=.runtime/vps_key` in `.env` and restart.
+3. Add `.runtime/vps_key.pub` to the VPS user's `authorized_keys` (root or
+   passwordless sudo), then select Check SSH before the first reinstall and
+   compare the host key fingerprint with the provider console.
+
+The [installer](https://github.com/bin456789/reinstall) is pinned by commit and
+SHA-256. KVM-like x86_64/aarch64 VPSs work; containers and Secure Boot do not.
+Tests use an in-process SSH server that imitates a VPS; installation on real
+hardware has not been verified yet.
 
 ## Google sign-in
 

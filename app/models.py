@@ -142,6 +142,9 @@ class Server(Record, Timestamped, Base):
             "state IN ('available', 'assigned', 'suspended', 'preparing')",
             name="server_state",
         ),
+        CheckConstraint(
+            "ssh_port BETWEEN 1 AND 65535", name="server_ssh_port"
+        ),
         Index("ix_servers_available", "state", "cpu", "ram_gb", "disk_gb"),
     )
 
@@ -153,6 +156,52 @@ class Server(Record, Timestamped, Base):
     ssh_user: Mapped[str] = mapped_column(String(32))
     password_ciphertext: Mapped[str] = mapped_column(Text)
     state: Mapped[str] = mapped_column(String(16), default="available")
+    ssh_port: Mapped[int] = mapped_column(
+        Integer, default=22, server_default="22"
+    )
+    # Remembered on the first connection; NULL while it is unknown.
+    host_key: Mapped[str | None] = mapped_column(Text)
+    detected_os: Mapped[str | None] = mapped_column(String(32))
+
+
+class Reinstall(Record, Timestamped, Base):
+    __tablename__ = "reinstalls"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'preparing', 'installing', "
+            "'succeeded', 'failed')",
+            name="reinstall_status",
+        ),
+        CheckConstraint(
+            "(status IN ('succeeded', 'failed')) = (finished_at IS NOT NULL)",
+            name="reinstall_finished",
+        ),
+        Index(
+            "uq_active_reinstall",
+            "server_id",
+            unique=True,
+            postgresql_where=text(
+                "status IN ('queued', 'preparing', 'installing')"
+            ),
+        ),
+    )
+
+    server_id: Mapped[int] = reference("servers")
+    requested_by: Mapped[int] = reference("users")
+    # Set when a customer's request was approved.
+    operation_id: Mapped[int | None] = reference("operation_requests")
+    target_os: Mapped[str] = mapped_column(String(32))
+    previous_state: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    # Kernel boot id of the old system, to notice the reboot.
+    boot_id: Mapped[str | None] = mapped_column(String(64))
+    installing_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    error: Mapped[str | None] = mapped_column(Text)
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
 
 class Rental(Record, Base):
@@ -325,7 +374,12 @@ class OperationRequest(Record, Timestamped, Base):
     __tablename__ = "operation_requests"
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('start', 'stop', 'restart')", name="operation_kind"
+            "kind IN ('start', 'stop', 'restart', 'reinstall')",
+            name="operation_kind",
+        ),
+        CheckConstraint(
+            "(kind = 'reinstall') = (target_os IS NOT NULL)",
+            name="operation_target_os",
         ),
         CheckConstraint(
             "status IN ('pending', 'completed', 'rejected')",
@@ -362,6 +416,8 @@ class OperationRequest(Record, Timestamped, Base):
     rental_id: Mapped[int] = reference("rentals")
     requested_by: Mapped[int] = reference("users")
     kind: Mapped[str] = mapped_column(String(16))
+    # The system a customer asked for; only for kind "reinstall".
+    target_os: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(16), default="pending")
     result: Mapped[str | None] = mapped_column(Text)
     resolved_by: Mapped[int | None] = reference("users")

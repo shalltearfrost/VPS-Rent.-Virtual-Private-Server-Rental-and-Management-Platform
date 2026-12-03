@@ -20,6 +20,9 @@ erDiagram
         varchar(32) ssh_user
         text password_ciphertext
         varchar(16) state
+        integer ssh_port
+        text host_key "NULL"
+        varchar(32) detected_os "NULL"
         bigint id PK
         timestamptz created_at
     }
@@ -28,6 +31,20 @@ erDiagram
         text password_hash "NULL"
         varchar(255) google_sub UK "NULL"
         varchar(16) role
+        bigint id PK
+        timestamptz created_at
+    }
+    REINSTALLS {
+        bigint server_id FK
+        bigint requested_by FK
+        bigint operation_id FK "NULL"
+        varchar(32) target_os
+        varchar(16) previous_state
+        varchar(16) status
+        varchar(64) boot_id "NULL"
+        timestamptz installing_at "NULL"
+        text error "NULL"
+        timestamptz finished_at "NULL"
         bigint id PK
         timestamptz created_at
     }
@@ -96,6 +113,7 @@ erDiagram
         bigint rental_id FK
         bigint requested_by FK
         varchar(16) kind
+        varchar(32) target_os "NULL"
         varchar(16) status
         text result "NULL"
         bigint resolved_by FK "NULL"
@@ -165,6 +183,9 @@ erDiagram
     USERS ||..o{ SESSIONS : user_id
     ORDERS ||..o| RENTALS : order_id
     SERVERS ||..o{ RENTALS : server_id
+    SERVERS ||..o{ REINSTALLS : server_id
+    USERS ||..o{ REINSTALLS : requested_by
+    OPERATION_REQUESTS |o..o{ REINSTALLS : operation_id
     PAYMENT_CARDS |o..o{ RENTALS : auto_renew_card_id
     ORDERS ||..|{ INVOICES : order_id
     RENTALS |o..o{ INVOICES : rental_id

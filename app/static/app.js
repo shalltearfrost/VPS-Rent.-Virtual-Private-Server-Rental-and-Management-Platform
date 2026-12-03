@@ -9,7 +9,7 @@
     user: null, csrf: '', plans: [], orders: [], rentals: [], tickets: [],
     queue: [], pool: [], operations: [], activity: [], managedPlans: [],
     cards: [], invoice: null, saveCard: false, counts: {}, ticket: null,
-    server: null, filters: {},
+    server: null, filters: {}, systems: [], probes: {},
     selectedPlan: null, term: 'monthly', openOrders: new Set(), loading: false,
   };
   let invoiceTimer = null;
@@ -34,6 +34,7 @@
     succeeded: 'Succeeded', refunded: 'Refunded', disabled: 'Disabled',
     reserved: 'Queued', uncertain: 'Needs review', refund_pending: 'Refund pending',
     start: 'Start', stop: 'Stop', restart: 'Restart',
+    reinstall: 'Change system', queued: 'Queued', installing: 'Installing',
   };
   const tones = {
     paid: 'good', active: 'good', running: 'good', completed: 'good',
@@ -42,6 +43,7 @@
     rejected: 'bad', awaiting_payment: 'warn', awaiting_allocation: 'warn',
     pending: 'warn', suspension_pending: 'warn', suspended: 'warn',
     open: 'warn', in_progress: 'info',
+    queued: 'info', preparing: 'info', installing: 'info',
   };
   const ticketStatuses = ['open', 'in_progress', 'closed'];
   const activityActions = {
@@ -50,6 +52,9 @@
     allocated: 'Server allocated', operation_requested: 'Operation requested',
     operation_resolved: 'Operation resolved', password_viewed: 'Password viewed',
     rental_expired: 'Rental expired', suspended: 'Access suspended',
+    server_probed: 'SSH connection checked',
+    reinstall_requested: 'Reinstall started', reinstalled: 'System installed',
+    reinstall_failed: 'Reinstall failed',
     prepared: 'Server prepared', server_added: 'Server added',
     plan_created: 'Plan created', plan_updated: 'Plan updated',
     payment_started: 'Payment started', payment_succeeded: 'Payment received',
@@ -209,7 +214,7 @@
     const { page, id } = route();
     const filter = encodeURIComponent(filterFor(page));
     if (role === 'customer') {
-      Object.assign(paths, { orders: '/orders', rentals: '/rentals', cards: '/cards' });
+      Object.assign(paths, { orders: '/orders', rentals: '/rentals', cards: '/cards', systems: '/systems' });
       if (page === 'invoice' && id) state.invoice = await api(`/invoices/${id}`);
       if (page === 'tickets') paged.tickets = '/tickets';
     }
@@ -218,7 +223,8 @@
     if (role === 'operator') {
       if (page === 'queue' || page === 'add-server') paged.queue = '/operator/queue';
       if (page === 'pool') paged.pool = `/operator/servers?filter=${filter}`;
-      if (page === 'prepare' && id) paths.server = `/operator/servers/${id}`;
+      paths.systems = '/systems';
+      if (['prepare', 'reinstall'].includes(page) && id) paths.server = `/operator/servers/${id}`;
       if (page === 'operations') paged.operations = `/operator/operations?status=${filter}`;
     }
     if (role === 'support' || role === 'operator') paths.counts = '/counts';
@@ -353,24 +359,97 @@
     if (!rental) return heading('Server not found') + button('My servers', 'data-page="servers"');
     const running = rental.power === 'running';
     const pending = rental.operations.some(item => item.status === 'pending');
+    const change = rental.operations.find(item => item.kind === 'reinstall' && item.status === 'pending');
     const disabled = pending || !activeRental(rental);
     return back('servers', 'My servers') + heading(rental.name) + `<section class="vr-server-panel" aria-label="Server control panel">
-        <div class="vr-server-toolbar">${badge(activeRental(rental) ? rental.power : rental.status)}
+        <div class="vr-server-toolbar">${rental.reinstall && rental.reinstall !== 'failed' ? `<span class="vr-badge vr-info">Installing ${safe(change?.target)}</span>` : badge(activeRental(rental) ? rental.power : rental.status)}
           <div class="vr-actions" role="group" aria-label="Server operations">
             ${button(running ? 'Stop' : 'Start', `data-action="operation" data-id="${id}" data-kind="${running ? 'stop' : 'start'}" ${disabled ? 'disabled' : ''}`)}
             ${button('Restart', `data-action="operation" data-id="${id}" data-kind="restart" ${disabled || !running ? 'disabled' : ''}`)}
+            ${state.systems.length ? button('Change system', `data-page="change-system" data-id="${id}" ${disabled ? 'disabled' : ''}`) : ''}
           </div>
         </div>
-        <div class="vr-server-content"><dl class="vr-server-facts">
-          <div><dt>IP address</dt><dd>${safe(rental.address)}</dd><dd class="vr-server-connection"><code class="vr-command">ssh ${safe(rental.ssh_user)}@${safe(rental.address)}</code></dd></div>
+        <div class="vr-server-content">${change ? changeProgress(rental, change) : ''}<dl class="vr-server-facts">
+          <div><dt>IP address</dt><dd>${safe(rental.address)}</dd><dd class="vr-server-connection"><code class="vr-command">ssh ${rental.ssh_port === 22 ? '' : `-p ${rental.ssh_port} `}${safe(rental.ssh_user)}@${safe(rental.address)}</code></dd></div>
           <div><dt>Default user</dt><dd>${safe(rental.ssh_user)}</dd><dd class="vr-server-password">
             <label for="vr-server-password">Password</label><input id="vr-server-password" type="text" hidden readonly autocomplete="off" spellcheck="false">
-            ${button('Show', `data-action="password" data-id="${id}" aria-controls="vr-server-password" aria-pressed="false" aria-label="Show server password" ${!activeRental(rental) ? 'disabled' : ''}`)}
+            ${button('Show', `data-action="password" data-id="${id}" aria-controls="vr-server-password" aria-pressed="false" aria-label="Show server password" ${!activeRental(rental) || rental.reinstall ? 'disabled' : ''}`)}
           </dd></div>
-          <div><dt>Rental term</dt><dd>${duration(rental.term)}</dd></div><div><dt>Expires</dt><dd>${date(rental.expires_at)}</dd></div>
+          <div><dt>${rental.system ? 'System' : 'Rental term'}</dt><dd>${rental.system ? safe(rental.system) : duration(rental.term)}</dd></div><div><dt>Expires</dt><dd>${date(rental.expires_at)}</dd></div>
         </dl>
-        ${rental.operations.slice(0, 3).map(operation => `<div class="vr-server-request"><span>${safe(operation.kind)}${operation.result ? ` · ${safe(operation.result)}` : ''}</span>${badge(operation.status)}</div>`).join('')}
+        ${rental.operations.slice(0, 3).map(operation => `<div class="vr-server-request"><span>${safe(labels[operation.kind])}${operation.target ? ` · ${safe(operation.target)}` : ''}${operation.result ? ` · ${safe(operation.result)}` : ''}</span>${badge(operation.status)}</div>`).join('')}
       </div></section>` + renewalSection(rental);
+  }
+
+  function progress(names, current) {
+    return `<ol class="vr-order-progress">${names.map((name, index) => `<li${index < current ? ' class="vr-step-complete"' : ''}${index === current ? ' aria-current="step"' : ''}><span class="vr-step-marker">${index < current ? '✓' : index + 1}</span><span>${name}</span></li>`).join('')}</ol>`;
+  }
+
+  function changeProgress(rental, change) {
+    const text = rental.reinstall === 'failed'
+      ? 'The installation did not finish. An operator is checking the server.'
+      : rental.reinstall ? 'Usually 5–20 minutes. The server is unreachable meanwhile. Show the new password here when it is ready.'
+        : `An operator will review the change to ${safe(change.target)}. Nothing is erased yet.`;
+    return progress(['Requested', 'Approved', 'Installing', 'Ready'], rental.reinstall ? 2 : 1)
+      + `<p class="vr-small${rental.reinstall === 'failed' ? ' vr-payment-error' : ''}">${text}</p>`;
+  }
+
+  const eraseWarning = '<p class="vr-small vr-payment-error">Everything on the disk is erased. This cannot be undone.</p>';
+  const confirmName = name => field('Type the server name to confirm', 'confirm_name', 'text', '', `required maxlength="40" autocomplete="off" placeholder="${safe(name)}"`);
+
+  function systemSelect(label, current, currentLabel) {
+    const families = {};
+    for (const system of state.systems) {
+      (families[system.label.slice(0, system.label.lastIndexOf(' '))] ||= []).push(system);
+    }
+    return `<label class="vr-field">${label}<select name="os">${current ? `<option value="current">Same system (${safe(currentLabel)})</option>` : ''}${Object.entries(families).map(([name, systems]) => `<optgroup label="${safe(name)}">${systems.slice().reverse().map(system => `<option value="${safe(system.id)}">${safe(system.label)}</option>`).join('')}</optgroup>`).join('')}</select></label>`;
+  }
+
+  function changeSystem(id) {
+    const rental = state.rentals.find(item => item.id === id);
+    if (!rental || !activeRental(rental) || !state.systems.length) return heading('System change unavailable') + button('My servers', 'data-page="servers"');
+    return `<button type="button" class="vr-server-back" data-page="server" data-id="${id}">← ${safe(rental.name)}</button>`
+      + heading('Change system', `${rental.name}${rental.system ? ` · now ${rental.system}` : ''}`)
+      + `<section class="vr-server-panel" aria-label="Change system"><form class="vr-form" data-form="change-system" data-id="${id}">
+        ${systemSelect('New system', rental.detected_os, rental.system)}${eraseWarning}
+        <p class="vr-small">An operator reviews the request. The IP address and rental term stay the same; the user becomes root and the password changes.</p>
+        ${confirmName(rental.name)}
+        <div class="vr-actions"><button class="vr-button vr-primary">Request system change</button>${button('Cancel', `data-page="server" data-id="${id}"`)}</div>
+      </form></section>`;
+  }
+
+  const activeJob = job => job && ['queued', 'preparing', 'installing'].includes(job.status);
+
+  function reinstall(id) {
+    const server = state.server?.id === id ? state.server : null;
+    if (!server) return heading('Server not found') + back('pool', 'Server pool');
+    const job = server.reinstall;
+    const probe = state.probes[id];
+    const rented = ['active', 'suspension_pending'].includes(server.rental_status);
+    let content = back('pool', 'Server pool') + heading(`Reinstall ${server.name}`, `${server.address} · ${resources(server)}`);
+    if (job && (activeJob(job) || (job.status === 'failed' && server.state === 'preparing'))) {
+      content += `<section class="vr-server-panel" aria-label="Reinstall job"><div class="vr-server-toolbar"><h2>Job #${job.id} · ${safe(job.system)}</h2>${badge(job.status)}</div><div class="vr-server-content">`
+        + (activeJob(job)
+          ? progress(['Queued', 'Preparing', 'Installing', 'Ready'], ['queued', 'preparing', 'installing'].indexOf(job.status)) + `<p class="vr-small">Started ${since(job.created_at)} ago. You can leave this page.</p>`
+          : `<p class="vr-small vr-payment-error">${safe(job.error)}</p><p class="vr-small">Check the provider console, then check SSH and try again.</p>`)
+        + '</div></section>';
+    } else if (job?.status === 'failed') {
+      content += `<p class="vr-small vr-payment-error">Last attempt failed, the server was not changed: ${safe(job.error)}</p>`;
+    }
+    if (activeJob(job)) return content;
+    const ready = server.host_key && probe?.reinstallable !== false;
+    return content + `<section class="vr-server-panel" aria-label="SSH connection"><div class="vr-server-toolbar"><h2>SSH connection</h2><span class="vr-badge vr-${ready ? 'good' : 'warn'}">${ready ? 'Checked' : 'Not checked'}</span>${button(server.host_key ? 'Check again' : 'Check SSH', `data-action="probe" data-id="${id}"`, !ready)}</div>
+      <div class="vr-server-content">${facts([
+        ['System', safe(probe?.os || server.system || 'Unknown')], ['Architecture', safe(probe?.arch || '—')],
+        ['SSH', `${safe(server.ssh_user)}, port ${server.ssh_port}`], ['Host key', server.host_key ? 'Remembered' : 'Unknown'],
+      ])}${server.host_key ? `<code class="vr-command">${safe(server.host_key)}</code>` : ''}
+      ${probe?.problem ? `<p class="vr-small vr-payment-error">${safe(probe.problem)}</p>` : ''}
+      ${!state.systems.length ? '<p class="vr-small vr-payment-error">The platform SSH key is not configured.</p>' : ''}
+      ${server.host_key ? `<div class="vr-actions">${button('Trust a new host key', `data-action="probe" data-id="${id}" data-trust="true"`)}</div>` : ''}</div>
+      ${rented ? '<p class="vr-small vr-payment-error">Rented: start from the customer’s request in Operations.</p>'
+        : ready && state.systems.length ? `<form class="vr-form" data-form="reinstall" data-id="${id}">${systemSelect('System to install', server.detected_os, server.system)}${eraseWarning}${confirmName(server.name)}
+          <div class="vr-actions"><button class="vr-button vr-primary">Erase and reinstall</button>${button('Cancel', 'data-page="pool"')}</div></form>` : ''}
+    </section>`;
   }
 
   function savedCards() {
@@ -483,10 +562,17 @@
     const action = server.rental_status === 'suspension_pending'
       ? button('Suspend access', `data-action="suspend" data-id="${server.rental_id}"`)
       : server.rental_status === 'suspended'
-        ? button('Prepare for reuse', `data-page="prepare" data-id="${server.id}"`, true) : '';
+        ? button(state.systems.length ? 'Prepare manually' : 'Prepare for reuse', `data-page="prepare" data-id="${server.id}"`, !state.systems.length) : '';
+    const job = server.reinstall;
+    const broken = job?.status === 'failed' && server.state === 'preparing';
+    const busy = activeJob(job);
+    const install = busy || broken ? button('View', `data-page="reinstall" data-id="${server.id}"`, broken)
+      : ['available', 'suspended'].includes(server.state) && state.systems.length ? button('Reinstall OS', `data-page="reinstall" data-id="${server.id}"`, server.state === 'suspended') : '';
+    const status = busy ? `<span class="vr-badge vr-info">${labels[job.status]} · ${since(job.created_at)}</span>`
+      : broken ? '<span class="vr-badge vr-bad">Reinstall failed</span>' : badge(server.rental_status || server.state);
     return `<div class="vr-server-row">
-      <span class="vr-server-name"><strong>${safe(server.name)} · ${safe(server.address)}</strong><small class="vr-excerpt">${resources(server)}${rental}</small></span>
-      <span class="vr-server-row-status">${badge(server.rental_status || server.state)}${action}</span>
+      <span class="vr-server-name"><strong>${safe(server.name)} · ${safe(server.address)}</strong><small class="vr-excerpt">${resources(server)}${server.system ? ` · ${safe(server.system)}` : ''}${rental}</small></span>
+      <span class="vr-server-row-status">${status}${install}${busy ? '' : action}</span>
     </div>`;
   }
 
@@ -505,7 +591,7 @@
       + heading('Add server', order ? `Prefilled to match order #${order.id} (${resources(order)}).` : 'Register a VPS that is already provisioned at the provider.')
       + `<section class="vr-server-panel" aria-label="New server"><form class="vr-form" data-form="server" data-origin="${origin}">
         <div class="vr-columns">${field('Name', 'name', 'text', '', 'required maxlength="40"')}${field('IP address', 'address', 'text', '', 'required')}</div>
-        <div class="vr-columns">${field('SSH user', 'ssh_user', 'text', 'ubuntu', 'required pattern="[a-z_][a-z0-9_-]{0,31}"')}${field('Password', 'password', 'password', '', 'required minlength="12" maxlength="128" autocomplete="new-password"')}</div>
+        <div class="vr-columns">${field('SSH user', 'ssh_user', 'text', 'ubuntu', 'required pattern="[a-z_][a-z0-9_-]{0,31}"')}${field('SSH port', 'ssh_port', 'number', 22, 'min="1" max="65535" required')}${field('Password', 'password', 'password', '', 'required minlength="12" maxlength="128" autocomplete="new-password"')}</div>
         <div class="vr-columns">${field('CPU', 'cpu', 'number', spec.cpu, 'min="1" required')}${field('RAM, GB', 'ram_gb', 'number', spec.ram_gb, 'min="1" required')}${field('SSD, GB', 'disk_gb', 'number', spec.disk_gb, 'min="1" required')}</div>
         <div class="vr-actions"><button class="vr-button vr-primary">Add server</button>${button('Cancel', `data-page="${origin}"`)}</div>
       </form></section>`;
@@ -527,7 +613,27 @@
       </section>`;
   }
 
+  function changeCard(operation) {
+    const job = operation.reinstall;
+    const busy = activeJob(job);
+    const locked = busy || (job?.status === 'failed' && operation.server_state === 'preparing');
+    return `<section class="vr-server-panel" aria-label="Operation #${operation.id}">
+      <div class="vr-server-toolbar"><h2>Change system · ${safe(operation.server_name)}</h2><span class="vr-small">Requested ${since(operation.created_at)} ago</span>${badge(job ? job.status : operation.status)}</div>
+      <div class="vr-server-content">${facts([
+        ['Customer', safe(operation.customer)], ['System', `${safe(operation.system || 'Unknown')} → <strong>${safe(operation.target)}</strong>`],
+        ['SSH check', `<span class="vr-badge vr-${operation.host_key ? 'good' : 'warn'}">${operation.host_key ? 'Checked' : 'Not checked'}</span>`], ['Rental until', date(operation.expires_at)],
+      ])}${operation.host_key ? `<code class="vr-command">${safe(operation.host_key)}</code>` : ''}
+      ${busy ? progress(['Queued', 'Preparing', 'Installing', 'Ready'], ['queued', 'preparing', 'installing'].indexOf(job.status)) : ''}
+      ${job?.status === 'failed' ? `<p class="vr-small vr-payment-error">${safe(job.error)}</p>` : ''}</div>
+      ${busy ? '' : `<form class="vr-form" data-form="approve" data-id="${operation.id}">${eraseWarning}${confirmName(operation.server_name)}
+        <div class="vr-actions"><button class="vr-button vr-primary" ${operation.host_key ? '' : 'disabled'}>${job ? 'Try again' : 'Approve and reinstall'}</button>${button('Check SSH', `data-action="probe" data-id="${operation.server_id}"`)}${operation.host_key ? button('Trust a new host key', `data-action="probe" data-id="${operation.server_id}" data-trust="true"`) : ''}</div></form>`}
+      ${locked ? '' : `<form class="vr-form" data-form="resolve" data-id="${operation.id}"><label class="vr-field">Reason for rejecting<textarea name="result" required maxlength="2000"></textarea></label>
+        <div class="vr-actions"><button class="vr-button" name="status" value="rejected">Reject</button></div></form>`}
+    </section>`;
+  }
+
   function pendingCard(operation) {
+    if (operation.kind === 'reinstall') return changeCard(operation);
     return `<section class="vr-server-panel" aria-label="Operation #${operation.id}">
       <div class="vr-server-toolbar"><h2>${labels[operation.kind]} · ${safe(operation.server_name)}</h2><span class="vr-small">Requested ${since(operation.created_at)} ago</span>${badge(operation.status)}</div>
       <div class="vr-server-content">${facts([
@@ -544,7 +650,7 @@
   function resolvedRow(operation) {
     return `<div class="vr-log-row">
       <time class="vr-small" datetime="${safe(operation.resolved_at)}">${time(operation.resolved_at)}</time>
-      <span class="vr-log-what"><strong>${labels[operation.kind]} · ${safe(operation.server_name)}</strong>${badge(operation.status)}<span class="vr-small">${safe(operation.result)}</span></span>
+      <span class="vr-log-what"><strong>${labels[operation.kind]}${operation.target ? ` to ${safe(operation.target)}` : ''} · ${safe(operation.server_name)}</strong>${badge(operation.status)}<span class="vr-small">${safe(operation.result)}</span></span>
       <span class="vr-small vr-log-actor" title="${safe(operation.customer)}">${safe(operation.customer)}</span>
       <span class="vr-small vr-log-actor" title="${safe(operation.resolved_by)}">by ${safe(operation.resolved_by)}</span>
     </div>`;
@@ -684,7 +790,8 @@
     const { page, id } = route();
     const parent = { checkout: 'plans', register: 'login', server: 'servers',
       ticket: 'tickets', 'new-ticket': 'tickets', 'edit-plan': 'manage', renew: 'servers',
-      invoice: 'orders', 'add-server': 'pool', prepare: 'pool' };
+      invoice: 'orders', 'add-server': 'pool', prepare: 'pool',
+      reinstall: 'pool', 'change-system': 'servers' };
     // Work waiting for staff, shown next to the menu item.
     const counts = {
       support: { tickets: () => state.counts.tickets?.awaiting },
@@ -703,7 +810,8 @@
     const screens = {
       plans: catalogue, checkout, orders, servers, server: () => serverDetails(id),
       login: () => auth(), register: () => auth(true), queue, pool, operations,
-      'add-server': () => addServer(id), prepare: () => prepare(id),
+      'add-server': () => addServer(id), reinstall: () => reinstall(id),
+      'change-system': () => changeSystem(id), prepare: () => prepare(id),
       tickets, 'new-ticket': () => newTicket(id), ticket: () => ticketDetails(id),
       history, manage, 'edit-plan': () => editPlan(id), renew: () => serverDetails(id),
       invoice: () => invoicePage(id),
@@ -791,7 +899,7 @@
         await api('/auth/logout', 'POST');
         state.user = null; state.csrf = ''; state.orders = [];
         state.rentals = []; state.tickets = []; state.openOrders.clear();
-        Object.assign(state, { counts: {}, ticket: null, server: null, filters: {} });
+        Object.assign(state, { counts: {}, ticket: null, server: null, filters: {}, systems: [], probes: {} });
         for (const key of Object.keys(lists)) delete lists[key];
         await go('plans');
       } else if (action === 'pay') {
@@ -816,6 +924,11 @@
           control.setAttribute('aria-pressed', 'false');
           control.setAttribute('aria-label', 'Show server password');
         }
+      } else if (action === 'probe') {
+        const trust = control.dataset.trust === 'true';
+        if (trust && !confirm('Trust the key the server shows now? Compare it with the provider console: a wrong key can mean another machine answers.')) return;
+        state.probes[id] = await api(`/operator/servers/${id}/probe`, 'POST', { trust_new_host_key: trust });
+        await refresh(); notice(`SSH works: ${state.probes[id].os}.`);
       } else if (action === 'suspend') {
         if (!confirm('Suspend access? Confirm only after stopping the server at the provider.')) return;
         await api(`/operator/rentals/${id}/suspend`, 'POST'); await refresh();
@@ -865,6 +978,15 @@
       } else if (type === 'resolve') {
         await api(`/operator/operations/${id}/resolve`, 'POST', data); await refresh();
         notice(data.status === 'completed' ? 'Request completed.' : 'Request rejected.');
+      } else if (type === 'change-system') {
+        await api(`/rentals/${id}/system-change`, 'POST', data);
+        await go('server', id); notice('Request sent to the operator.');
+      } else if (type === 'reinstall') {
+        await api(`/operator/servers/${id}/reinstall`, 'POST', data);
+        await refresh(); notice('Reinstall started.');
+      } else if (type === 'approve') {
+        await api(`/operator/operations/${id}/approve`, 'POST', data);
+        await refresh(); notice('Reinstall started.');
       } else if (type === 'ticket') {
         const ticket = await api('/tickets', 'POST', {
           ...data, rental_id: data.rental_id ? Number(data.rental_id) : null,
@@ -878,7 +1000,7 @@
         await api(`/operator/rentals/${id}/prepare`, 'POST', { password: data.password });
         await go('pool'); notice('Server is ready for allocation.');
       } else if (type === 'server') {
-        for (const key of ['cpu', 'ram_gb', 'disk_gb']) data[key] = Number(data[key]);
+        for (const key of ['cpu', 'ram_gb', 'disk_gb', 'ssh_port']) data[key] = Number(data[key]);
         await api('/operator/servers', 'POST', data);
         await go(form.dataset.origin); notice('Server added.');
       } else if (type === 'plan') {
@@ -917,7 +1039,7 @@
   }
   setInterval(async () => {
     if (document.hidden || state.loading || !state.user) return;
-    if (!['orders', 'servers', 'server', 'renew', 'queue', 'operations', 'pool', 'tickets', 'ticket', 'history'].includes(route().page)) return;
+    if (!['orders', 'servers', 'server', 'renew', 'queue', 'operations', 'pool', 'reinstall', 'tickets', 'ticket', 'history'].includes(route().page)) return;
     if (main.contains(document.activeElement)) return;
     if (main.querySelector('#vr-server-password:not([hidden])')) return;
     if (main.querySelector('form[data-dirty="true"]')) return;
