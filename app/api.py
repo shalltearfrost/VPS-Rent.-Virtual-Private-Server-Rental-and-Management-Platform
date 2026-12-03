@@ -339,6 +339,7 @@ def matching_servers(db: Db, orders: list[Order]) -> dict:
                 "id": server.id,
                 "name": server.name,
                 "address": str(server.address),
+                "ssh_port": server.ssh_port,
             }
         )
     return matches

@@ -40,6 +40,7 @@ class Facts:
     boot_id: str
     root_fs: str
     marker: bool
+    ssh_port: int = 0
 
     @property
     def system(self) -> str | None:
@@ -58,6 +59,8 @@ class Facts:
             return f"Unsupported architecture: {self.arch}"
         if not self.on_disk:
             return f"Containers and live systems ({self.root_fs}) unsupported"
+        if not 1 <= self.ssh_port <= 65535:
+            return "Cannot determine the SSH listener port"
         return None
 
 
@@ -68,6 +71,7 @@ echo "release_id=${{ID:-}}"
 echo "version_id=${{VERSION_ID:-}}"
 echo "arch=$(uname -m)"
 echo "boot_id=$(cat /proc/sys/kernel/random/boot_id)"
+echo "ssh_port=${{1:-${{SSH_CONNECTION##* }}}}"
 echo "root_fs=$(awk '$2 == "/" {{ t = $3 }} END {{ print t }}' /proc/mounts)"
 if [ -e {MARKER} ]; then echo marker=1; else echo marker=0; fi
 """
@@ -79,6 +83,7 @@ def gather(host: Host) -> Facts:
         for line in host.run(FACTS_SCRIPT).splitlines()
         if "=" in line
     )
+    port = values.get("ssh_port", "")
     return Facts(
         uid=values.get("uid", ""),
         release_id=values.get("release_id", ""),
@@ -87,6 +92,7 @@ def gather(host: Host) -> Facts:
         boot_id=values.get("boot_id", ""),
         root_fs=values.get("root_fs", ""),
         marker=values.get("marker") == "1",
+        ssh_port=int(port) if port.isdecimal() and len(port) <= 5 else 0,
     )
 
 

@@ -13,14 +13,14 @@ erDiagram
     }
     SERVERS {
         varchar(40) name UK
-        inet address UK
+        inet address "SSH endpoint with ssh_port"
         integer cpu
         integer ram_gb
         integer disk_gb
         varchar(32) ssh_user
         text password_ciphertext
         varchar(16) state
-        integer ssh_port
+        integer ssh_port "SSH endpoint with address"
         text host_key "NULL"
         varchar(32) detected_os "NULL"
         bigint id PK

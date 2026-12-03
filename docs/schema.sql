@@ -549,5 +549,11 @@ CREATE INDEX ix_reinstalls_operation_id ON reinstalls (operation_id);
 
 UPDATE alembic_version SET version_num='a7d4e1c90b52' WHERE alembic_version.version_num = 'f1a6c3b7d920';
 
+ALTER TABLE servers ADD CONSTRAINT uq_server_ssh_endpoint UNIQUE (address, ssh_port);
+
+ALTER TABLE servers DROP CONSTRAINT servers_address_key;
+
+UPDATE alembic_version SET version_num='0ac47bf623d1' WHERE alembic_version.version_num = 'a7d4e1c90b52';
+
 COMMIT;
 
