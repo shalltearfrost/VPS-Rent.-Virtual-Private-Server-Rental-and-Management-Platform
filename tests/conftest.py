@@ -50,12 +50,16 @@ def pay(
 @pytest.fixture(scope="session", autouse=True)
 def test_database():
     load_dotenv()
-    original_tokens = {
-        key: os.environ.get(key)
-        for key in ("MONOBANK_TOKEN", "MONOBANK_TEST_TOKEN")
+    # Tests must not depend on the developer's own .env choices.
+    isolated = {
+        "MONOBANK_TOKEN": "",
+        "MONOBANK_TEST_TOKEN": "",
+        "COOKIE_SECURE": "false",
+        "AUTOMATION": "true",
+        "PROVISION_SSH_KEY_FILE": "",
     }
-    os.environ["MONOBANK_TOKEN"] = ""
-    os.environ["MONOBANK_TEST_TOKEN"] = ""
+    original_values = {key: os.environ.get(key) for key in isolated}
+    os.environ.update(isolated)
     configured_gateway.cache_clear()
     original_url = os.environ["DATABASE_URL"]
     url = make_url(
@@ -80,7 +84,7 @@ def test_database():
     get_engine.cache_clear()
     get_settings.cache_clear()
     os.environ["DATABASE_URL"] = original_url
-    for key, value in original_tokens.items():
+    for key, value in original_values.items():
         if value is None:
             os.environ.pop(key, None)
         else:

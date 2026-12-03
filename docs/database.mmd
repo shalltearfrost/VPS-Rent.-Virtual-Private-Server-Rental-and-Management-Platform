@@ -118,6 +118,10 @@ erDiagram
         text result "NULL"
         bigint resolved_by FK "NULL"
         timestamptz resolved_at "NULL"
+        varchar(16) automation "NULL"
+        text automation_note "NULL"
+        varchar(64) boot_id "NULL"
+        timestamptz started_at "NULL"
         bigint id PK
         timestamptz created_at
     }

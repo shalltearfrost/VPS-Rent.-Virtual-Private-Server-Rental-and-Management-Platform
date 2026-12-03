@@ -26,7 +26,9 @@ def main() -> None:
         "GOOGLE_CLIENT_ID=\n"
         "GOOGLE_CLIENT_SECRET=\n"
         "# Private SSH key for OS reinstalls (empty disables them)\n"
-        "PROVISION_SSH_KEY_FILE=\n",
+        "PROVISION_SSH_KEY_FILE=\n"
+        "# Allocate orders and execute customer requests automatically\n"
+        "AUTOMATION=true\n",
         encoding="utf-8",
     )
     print("Created .env with random local credentials.")

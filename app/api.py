@@ -67,6 +67,7 @@ from app.services import (
     owned_order,
     owned_rental,
     record,
+    remove_server,
     request_operation,
     require_active,
     resolve_operation,
@@ -375,6 +376,7 @@ POOL_ROWS = (
     )
     .outerjoin(Order, Order.id == Rental.order_id)
     .outerjoin(User, User.id == Order.customer_id)
+    .where(Server.state != "retired")
 )
 NEEDS_ACTION = ("suspension_pending", "suspended")
 POOL_FILTERS = {
@@ -438,15 +440,32 @@ def add_server(data: ServerInput, user: Operator, db: Db):
     except ValueError as error:
         raise HTTPException(422, "Enter a valid IP address") from error
     values = data.model_dump(exclude={"password", "address"})
-    server = Server(
-        **values,
-        address=address,
-        password_ciphertext=encrypt_password(data.password),
+    # A server removed earlier comes back under its own record.
+    server = db.scalar(
+        select(Server)
+        .where(Server.address == address, Server.state == "retired")
+        .with_for_update()
     )
-    db.add(server)
+    if server:
+        for key, value in values.items():
+            setattr(server, key, value)
+        server.password_ciphertext = encrypt_password(data.password)
+        server.state = "available"
+    else:
+        server = Server(
+            **values,
+            address=address,
+            password_ciphertext=encrypt_password(data.password),
+        )
+        db.add(server)
     db.flush()
     record(db, user, "server_added", "server", server.id, server.name)
     return server_view(server)
+
+
+@router.delete("/operator/servers/{server_id}", status_code=204)
+def delete_server(server_id: int, user: Operator, db: Db):
+    remove_server(db, user, server_id)
 
 
 @router.get("/operator/operations")
@@ -489,6 +508,7 @@ def operations(
             **operation_view(item),
             "server_id": server.id,
             "server_state": server.state,
+            "automation_note": item.automation_note,
             "system": label(server.detected_os),
             "host_key": fingerprint(server.host_key),
             # The server's latest job, if it belongs to this request.
@@ -513,7 +533,15 @@ def operations(
 @router.post("/operator/operations/{operation_id}/resolve")
 def resolve(operation_id: int, data: ResolutionInput, user: Operator, db: Db):
     return operation_view(
-        resolve_operation(db, user, operation_id, data.status, data.result)
+        resolve_operation(
+            db,
+            user,
+            operation_id,
+            data.status,
+            data.result,
+            data.password,
+            data.ssh_user,
+        )
     )
 
 
@@ -846,7 +874,9 @@ def counts(user: CurrentUser, db: Db):
         )
         servers = dict(
             db.execute(
-                select(Server.state, func.count()).group_by(Server.state)
+                select(Server.state, func.count())
+                .where(Server.state != "retired")
+                .group_by(Server.state)
             ).all()
         )
         return {

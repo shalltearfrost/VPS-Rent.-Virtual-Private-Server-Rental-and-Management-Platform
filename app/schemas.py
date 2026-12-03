@@ -70,6 +70,9 @@ class OperationInput(Input):
 class ResolutionInput(Input):
     status: Literal["completed", "rejected"]
     result: str = Field(min_length=1, max_length=2000)
+    # Required to complete a system change made at the provider.
+    password: str | None = Field(default=None, min_length=12, max_length=128)
+    ssh_user: str = Field(default="root", pattern=r"^[a-z_][a-z0-9_-]{0,31}$")
 
 
 class TicketInput(Input):

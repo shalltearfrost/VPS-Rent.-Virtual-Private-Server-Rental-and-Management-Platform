@@ -68,7 +68,7 @@ def locked_server(db: Session, server_id: int) -> Server:
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if not server:
+    if not server or server.state == "retired":
         raise HTTPException(404, "Server not found")
     return server
 
@@ -254,10 +254,13 @@ def complete(
         operation = db.get(
             OperationRequest, job.operation_id, with_for_update=True
         )
+        requester = db.get(User, job.requested_by)
         if operation.status == "pending":
             operation.status = "completed"
             operation.result = f"{SYSTEMS[system][3]} installed."
-            operation.resolved_by = job.requested_by
+            # Requested by the customer: the system did it.
+            if requester.role != "customer":
+                operation.resolved_by = requester.id
             operation.resolved_at = now()
     server = locked_server(db, job.server_id)
     server.password_ciphertext = encrypt_password(password)

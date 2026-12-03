@@ -146,6 +146,9 @@ if [ -s {SCRIPT} ] && command -v bash >/dev/null; then
 fi
 rm -f {MARKER} {SCRIPT}
 """
+POWEROFF_SCRIPT = """
+nohup sh -c 'sleep 2; poweroff' >/dev/null 2>&1 </dev/null &
+"""
 REBOOT_SCRIPT = """
 nohup sh -c 'sleep 2; reboot' >/dev/null 2>&1 </dev/null &
 """

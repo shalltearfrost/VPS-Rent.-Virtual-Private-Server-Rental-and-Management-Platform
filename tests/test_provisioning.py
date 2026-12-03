@@ -428,7 +428,7 @@ def test_customer_system_change(
     assert probe(operator, server).status_code == 200
     resolve = f"/api/operator/operations/{operation}/resolve"
     completed = {"status": "completed", "result": "done"}
-    assert operator.post(resolve, json=completed).status_code == 409
+    assert operator.post(resolve, json=completed).status_code == 422
     assert approve(operator, operation, "wrong").status_code == 422
     assert approve(operator, operation).status_code == 202
 
@@ -438,6 +438,8 @@ def test_customer_system_change(
     assert customer.post(f"{path}/reveal-password").status_code == 409
     rejected = {"status": "rejected", "result": "no"}
     assert operator.post(resolve, json=rejected).status_code == 409
+    completed["password"] = "A-new-password-1"
+    assert operator.post(resolve, json=completed).status_code == 409
     items = operator.get("/api/operator/operations").json()["items"]
     assert items[0]["reinstall"]["status"] == "installing"
 
@@ -516,9 +518,36 @@ def test_other_customers_cannot_change_system(clients, active_rental, server):
 
 def test_system_list(clients, key_file, monkeypatch):
     customer = clients["customer"]
-    assert len(customer.get("/api/systems").json()) == len(SYSTEMS)
+    body = customer.get("/api/systems").json()
+    assert body["configured"] is True
+    assert len(body["systems"]) == len(SYSTEMS)
     monkeypatch.setattr(get_settings(), "provision_ssh_key_file", "")
-    assert customer.get("/api/systems").json() == []
+    body = customer.get("/api/systems").json()
+    assert body["configured"] is False
+    assert len(body["systems"]) == len(SYSTEMS)
+
+
+def test_system_change_without_ssh(
+    clients, active_rental, db, monkeypatch, inventory
+):
+    monkeypatch.setattr(get_settings(), "provision_ssh_key_file", "")
+    customer, operator = clients["customer"], clients["operator"]
+    created = ask(customer, active_rental)
+    assert created.status_code == 201, created.text
+    operation = created.json()["id"]
+    assert approve(operator, operation).status_code == 503
+    path = f"/api/operator/operations/{operation}/resolve"
+    done = {"status": "completed", "result": "Installed"}
+    assert operator.post(path, json=done).status_code == 422
+    done["password"] = PASSWORD
+    assert operator.post(path, json=done).status_code == 409
+    done["password"] = "A-new-password-1"
+    assert operator.post(path, json=done).status_code == 200
+    rental = f"/api/rentals/{active_rental['id']}"
+    view = customer.get(rental).json()
+    assert (view["system"], view["ssh_user"]) == ("Debian 13", "root")
+    shown = customer.post(f"{rental}/reveal-password").json()
+    assert shown["password"] == "A-new-password-1"
 
 
 def test_fingerprint_matches_paramiko():
