@@ -340,6 +340,7 @@ def matching_servers(db: Db, orders: list[Order]) -> dict:
                 "id": server.id,
                 "name": server.name,
                 "address": str(server.address),
+                "ssh_port": server.ssh_port,
             }
         )
     return matches
@@ -443,7 +444,11 @@ def add_server(data: ServerInput, user: Operator, db: Db):
     # A server removed earlier comes back under its own record.
     server = db.scalar(
         select(Server)
-        .where(Server.address == address, Server.state == "retired")
+        .where(
+            Server.address == address,
+            Server.ssh_port == data.ssh_port,
+            Server.state == "retired",
+        )
         .with_for_update()
     )
     if server:

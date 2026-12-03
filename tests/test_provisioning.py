@@ -95,7 +95,7 @@ class FakeVPS(paramiko.ServerInterface):
             return (
                 f"uid=0\nrelease_id={self.os[0]}\nversion_id={self.os[1]}\n"
                 f"arch={self.arch}\nboot_id={self.boot_id}\n"
-                f"root_fs={self.root_fs}\nmarker={int(self.marker)}\n"
+                f"root_fs={self.root_fs}\nmarker={int(self.marker)}\nssh_port=22\n"
             ), 0
         if script == remote.RESET_SCRIPT:
             self.marker = False
@@ -172,7 +172,7 @@ def test_probe_detects_system_and_pins_host_key(operator, server, vps):
     result = probe(operator, server).json()
     assert result["detected_os"] == "ubuntu-22.04"
     assert result["reinstallable"] is True
-    assert vps.commands == ["sudo -n sh -s"]
+    assert vps.commands == ['sudo -n sh -s -- "${SSH_CONNECTION##* }"']
 
     vps.host_key = paramiko.ECDSAKey.generate()
     refused = probe(operator, server)
@@ -409,6 +409,26 @@ def approve(operator, operation_id, name="VPS-001"):
     )
 
 
+def test_pool_allows_shared_address_on_different_ports(operator, server):
+    endpoint = {
+        "name": "Shared IP",
+        "address": str(server.address),
+        "ssh_port": 2223 if server.ssh_port != 2223 else 2222,
+        "cpu": server.cpu,
+        "ram_gb": server.ram_gb,
+        "disk_gb": server.disk_gb,
+        "ssh_user": "root",
+        "password": "test-password-123",
+    }
+    response = operator.post("/api/operator/servers", json=endpoint)
+    assert response.status_code == 201
+    assert response.json()["ssh_port"] == endpoint["ssh_port"]
+    duplicate = operator.post(
+        "/api/operator/servers", json={**endpoint, "name": "Same endpoint"}
+    )
+    assert duplicate.status_code == 409
+
+
 def test_customer_system_change(
     clients, operator, server, active_rental, vps, db, test_database
 ):
@@ -434,6 +454,7 @@ def test_customer_system_change(
 
     cycle(test_database, db)
     path = f"/api/rentals/{active_rental['id']}"
+    assert any("--ssh-port 22" in script for script in vps.scripts)
     assert customer.get(path).json()["reinstall"] == "installing"
     assert customer.post(f"{path}/reveal-password").status_code == 409
     rejected = {"status": "rejected", "result": "no"}

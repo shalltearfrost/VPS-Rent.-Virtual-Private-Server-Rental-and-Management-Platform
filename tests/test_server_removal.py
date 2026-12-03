@@ -99,3 +99,30 @@ def test_past_rentals_are_kept(clients, active_rental, db):
 def test_only_operators_delete_servers(clients, inventory):
     for role in ("customer", "support", "manager"):
         assert remove(clients[role], inventory[1].id).status_code == 403
+
+
+def test_other_port_does_not_restore_a_removed_server(
+    clients, active_rental, db
+):
+    operator = clients["operator"]
+    rental = db.get(Rental, active_rental["id"])
+    rental.status = "ended"
+    server = db.query(Server).one()
+    server.state = "available"
+    db.commit()
+    assert remove(operator, server.id).status_code == 204
+    added = operator.post(
+        "/api/operator/servers",
+        json={
+            "name": "Second",
+            "address": "192.0.2.1",
+            "ssh_port": 2222,
+            "cpu": 1,
+            "ram_gb": 2,
+            "disk_gb": 25,
+            "ssh_user": "root",
+            "password": PASSWORD,
+        },
+    )
+    assert added.status_code == 201, added.text
+    assert added.json()["id"] != server.id

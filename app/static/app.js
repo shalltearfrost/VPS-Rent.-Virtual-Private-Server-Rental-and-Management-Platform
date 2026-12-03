@@ -34,7 +34,7 @@
     succeeded: 'Succeeded', refunded: 'Refunded', disabled: 'Disabled',
     reserved: 'Queued', uncertain: 'Needs review', refund_pending: 'Refund pending',
     start: 'Start', stop: 'Stop', restart: 'Restart',
-    reinstall: 'Change system', queued: 'Queued', installing: 'Installing',
+    reinstall: 'Reinstall OS', queued: 'Queued', installing: 'Installing',
   };
   const tones = {
     paid: 'good', active: 'good', running: 'good', completed: 'good',
@@ -368,7 +368,7 @@
           <div class="vr-actions" role="group" aria-label="Server operations">
             ${button(running ? 'Stop' : 'Start', `data-action="operation" data-id="${id}" data-kind="${running ? 'stop' : 'start'}" ${disabled ? 'disabled' : ''}`)}
             ${button('Restart', `data-action="operation" data-id="${id}" data-kind="restart" ${disabled || !running ? 'disabled' : ''}`)}
-            ${button('Change system', `data-page="change-system" data-id="${id}" ${disabled ? 'disabled' : ''}`)}
+            ${button('Reinstall OS', `data-page="change-system" data-id="${id}" ${disabled ? 'disabled' : ''}`)}
           </div>
         </div>
         <div class="vr-server-content">${change ? changeProgress(rental, change) : ''}<dl class="vr-server-facts">
@@ -413,12 +413,12 @@
     const rental = state.rentals.find(item => item.id === id);
     if (!rental || !activeRental(rental)) return heading('System change unavailable') + button('My servers', 'data-page="servers"');
     return `<button type="button" class="vr-server-back" data-page="server" data-id="${id}">← ${safe(rental.name)}</button>`
-      + heading('Change system', `${rental.name}${rental.system ? ` · now ${rental.system}` : ''}`)
-      + `<section class="vr-server-panel" aria-label="Change system"><form class="vr-form" data-form="change-system" data-id="${id}">
+      + heading('Reinstall OS', `${rental.name}${rental.system ? ` · now ${rental.system}` : ''}`)
+      + `<section class="vr-server-panel" aria-label="Reinstall OS"><form class="vr-form" data-form="change-system" data-id="${id}">
         ${systemSelect('New system', rental.detected_os, rental.system)}${eraseWarning}
         <p class="vr-small">${rental.automated ? 'The reinstall starts automatically and cannot be cancelled.' : 'An operator reviews the request.'} The IP address and rental term stay the same; the user becomes root and the password changes.</p>
         ${confirmName(rental.name)}
-        <div class="vr-actions"><button class="vr-button vr-primary">Request system change</button>${button('Cancel', `data-page="server" data-id="${id}"`)}</div>
+        <div class="vr-actions"><button class="vr-button vr-primary">Request reinstall</button>${button('Cancel', `data-page="server" data-id="${id}"`)}</div>
       </form></section>`;
   }
 
@@ -554,7 +554,7 @@
             ['Paid', stamp(paidAt(order))],
           ])}</div>
           ${order.invoices.some(invoice => invoice.payment?.review_required) ? '<p class="vr-small vr-payment-error">Payment needs review. Allocation is blocked.</p>' : servers.length
-            ? `<form class="vr-form vr-inline-form" data-form="allocate" data-id="${order.id}"><label class="vr-field">Matching server<select name="server_id">${servers.map(server => `<option value="${server.id}">${safe(server.name)} · ${safe(server.address)}</option>`).join('')}</select></label><button class="vr-button vr-primary">Assign server</button></form>`
+            ? `<form class="vr-form vr-inline-form" data-form="allocate" data-id="${order.id}"><label class="vr-field">Matching server<select name="server_id">${servers.map(server => `<option value="${server.id}">${safe(server.name)} · ${safe(server.address)}:${server.ssh_port}</option>`).join('')}</select></label><button class="vr-button vr-primary">Assign server</button></form>`
             : `<div class="vr-row"><p class="vr-small">No available server with ${resources(order)}.</p>${button('Add matching server', `data-page="add-server" data-id="${order.id}"`)}</div>`}
         </section>`;
       }).join('')}</div>${moreButton('queue')}` : empty('No orders awaiting allocation'));
@@ -575,7 +575,7 @@
     const status = busy ? `<span class="vr-badge vr-info">${labels[job.status]} · ${since(job.created_at)}</span>`
       : broken ? '<span class="vr-badge vr-bad">Reinstall failed</span>' : badge(server.rental_status || server.state);
     return `<div class="vr-server-row">
-      <span class="vr-server-name"><strong>${safe(server.name)} · ${safe(server.address)}</strong><small class="vr-excerpt">${resources(server)}${server.system ? ` · ${safe(server.system)}` : ''}${rental}</small></span>
+      <span class="vr-server-name"><strong>${safe(server.name)} · ${safe(server.address)}:${server.ssh_port}</strong><small class="vr-excerpt">${resources(server)}${server.system ? ` · ${safe(server.system)}` : ''}${rental}</small></span>
       <span class="vr-server-row-status">${status}${install}${busy ? '' : action}${!busy && !server.rental_id ? button('Delete', `data-action="delete-server" data-id="${server.id}" aria-label="Delete ${safe(server.name)}"`) : ''}</span>
     </div>`;
   }
@@ -622,7 +622,7 @@
     const busy = activeJob(job);
     const locked = busy || (job?.status === 'failed' && operation.server_state === 'preparing');
     return `<section class="vr-server-panel" aria-label="Operation #${operation.id}">
-      <div class="vr-server-toolbar"><h2>Change system · ${safe(operation.server_name)}</h2><span class="vr-small">Requested ${since(operation.created_at)} ago</span>${badge(job ? job.status : operation.status)}</div>
+      <div class="vr-server-toolbar"><h2>Reinstall OS · ${safe(operation.server_name)}</h2><span class="vr-small">Requested ${since(operation.created_at)} ago</span>${badge(job ? job.status : operation.status)}</div>
       <div class="vr-server-content">${facts([
         ['Customer', safe(operation.customer)], ['System', `${safe(operation.system || 'Unknown')} → <strong>${safe(operation.target)}</strong>`],
         ['SSH check', `<span class="vr-badge vr-${operation.host_key ? 'good' : 'warn'}">${operation.host_key ? 'Checked' : 'Not checked'}</span>`], ['Rental until', date(operation.expires_at)],

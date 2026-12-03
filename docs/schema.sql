@@ -575,5 +575,19 @@ ALTER TABLE servers ADD CONSTRAINT server_state CHECK (state IN ('available', 'a
 
 UPDATE alembic_version SET version_num='d2b9f6c1e845' WHERE alembic_version.version_num = 'c5e8f2a41d37';
 
+-- Running upgrade a7d4e1c90b52 -> 0ac47bf623d1
+
+ALTER TABLE servers ADD CONSTRAINT uq_server_ssh_endpoint UNIQUE (address, ssh_port);
+
+ALTER TABLE servers DROP CONSTRAINT servers_address_key;
+
+INSERT INTO alembic_version (version_num) VALUES ('0ac47bf623d1') RETURNING alembic_version.version_num;
+
+-- Running upgrade 0ac47bf623d1, d2b9f6c1e845 -> e7a3c8d15f94
+
+DELETE FROM alembic_version WHERE alembic_version.version_num = '0ac47bf623d1';
+
+UPDATE alembic_version SET version_num='e7a3c8d15f94' WHERE alembic_version.version_num = 'd2b9f6c1e845';
+
 COMMIT;
 

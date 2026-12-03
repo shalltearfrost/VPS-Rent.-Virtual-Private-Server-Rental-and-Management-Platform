@@ -12,6 +12,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -146,11 +147,12 @@ class Server(Record, Timestamped, Base):
         CheckConstraint(
             "ssh_port BETWEEN 1 AND 65535", name="server_ssh_port"
         ),
+        UniqueConstraint("address", "ssh_port", name="uq_server_ssh_endpoint"),
         Index("ix_servers_available", "state", "cpu", "ram_gb", "disk_gb"),
     )
 
     name: Mapped[str] = mapped_column(String(40), unique=True)
-    address: Mapped[str] = mapped_column(INET, unique=True)
+    address: Mapped[str] = mapped_column(INET)
     cpu: Mapped[int] = mapped_column(Integer)
     ram_gb: Mapped[int] = mapped_column(Integer)
     disk_gb: Mapped[int] = mapped_column(Integer)

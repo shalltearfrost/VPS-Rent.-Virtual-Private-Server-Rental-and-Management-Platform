@@ -97,8 +97,12 @@ that starts automatically or, after a failure, is approved in Operations.
 
 The [installer](https://github.com/bin456789/reinstall) is pinned by commit and
 SHA-256. KVM-like x86_64/aarch64 VPSs work; containers and Secure Boot do not.
-Tests use an in-process SSH server that imitates a VPS; installation on real
-hardware has not been verified yet.
+Servers can share an IP address when their external SSH ports are different.
+For servers behind port forwarding, the installer preserves the guest SSH
+listener and the worker reconnects using the external endpoint.
+
+Tests use an in-process SSH server that imitates a VPS. SSH preflight has
+also been verified on two real KVM guests sharing an IP address.
 
 ## Automation
 
@@ -124,7 +128,7 @@ actions manual, for example to demonstrate the operator workflow.
 
 Operators can delete a server without an ongoing rental in Server pool. A
 server that was never rented is removed; one with past rentals is hidden, so
-orders and invoices keep their history. Adding its address again restores it.
+orders and invoices keep their history. Adding its address and port again restores it.
 Nothing is changed at the provider.
 
 ## Google sign-in

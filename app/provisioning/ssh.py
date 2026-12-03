@@ -103,7 +103,11 @@ class Host:
         The script travels through stdin, so nothing in it (a password, for
         example) appears in the remote process list.
         """
-        command = "sh -s" if self.user == "root" else "sudo -n sh -s"
+        command = (
+            "sh -s"
+            if self.user == "root"
+            else 'sudo -n sh -s -- "${SSH_CONNECTION##* }"'
+        )
         deadline = time.monotonic() + timeout
         output = bytearray()
         try:
